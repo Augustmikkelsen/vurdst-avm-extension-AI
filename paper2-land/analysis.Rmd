@@ -166,8 +166,9 @@ municipality_type_levels <- c("Capital", "Large city", "Commuter", "Provincial",
 
 ## 2.1 Loading and preprocessing
 
-The data and preprocessing are identical to Section 2 of `paper1-gam/analysis.Rmd`, so
-that the property models and folds from Paper 1 apply unchanged. Two things
+The data and preprocessing are those of Paper 1, sourced from the shared
+`R/preprocess.R` and `R/cv.R`, so that the property models and folds from
+Paper 1 apply unchanged. Two things
 are added before imputation: indicators for missing planning variables, and
 the share of missing values for the missingness diagnostics. After imputation,
 the floor area (lot size times maximum coverage) and the rest area (lot size
@@ -179,50 +180,6 @@ coordinate_grid <- load_coordinate_grid()
 dataset <- load_model_dataset()
 
 table(dataset$type)
-
-# ------------------------------------------------------------------------------
-# Reference and imputation values (identical to paper1-gam/analysis.Rmd)
-# ------------------------------------------------------------------------------
-
-variable_spec <- tribble(~variable, ~reference, ~imputation,
-                         "coordinate_east", 697000, NA,
-                         "coordinate_north", 6150000, NA,
-                         "sales_date_numeric", 2024, NA,
-                         "year_built", 1970, NA,
-                         "year_rebuilt", 1970, 1970,
-                         "living_space", 140, NA,
-                         "lot_size", 800, NA,
-                         "number_of_bathrooms", 1, NA,
-                         "coast_distance", 1500, 1500,
-                         "lake_distance",  500,  500,
-                         "stream_distance", 1000, 1000,
-                         "road_distance", 2000, 2000,
-                         "highway_distance", 2000, 2000,
-                         "train_station_distance", 2000, 2000,
-                         "railway_distance", 1000, 1000,
-                         "windturbine_distance", 3000, 3000,
-                         "ocean_view", 0, NA,
-                         "lake_view", 0, NA,
-                         "forest_size", 0, NA,
-                         "maximum_coverage_percentage", 30, 30,
-                         "subdivision_size", 700, 700)
-
-reference_values <- setNames(variable_spec$reference, variable_spec$variable)
-imputation_values <- setNames(variable_spec$imputation, variable_spec$variable)
-
-factor_references <- c(municipality_type = "Provincial",
-                       municipality = "Køge",
-                       house_type = "Detached",
-                       roof_type = "Fiber cement",
-                       wall_type = "Brick",
-                       heating_type = "District heating")
-
-for (v in names(factor_references)) {
-  dataset[[v]] <- relevel(factor(dataset[[v]]), ref = factor_references[[v]])
-}
-
-dataset <- dataset %>% mutate(sales_date = as.Date(sales_date),
-                              sales_date_numeric = decimal_date(sales_date))
 
 # ------------------------------------------------------------------------------
 # Missingness before imputation (new in Paper 2)
@@ -244,22 +201,12 @@ dataset <- dataset %>% mutate(coverage_missing = as.integer(is.na(maximum_covera
                               subdivision_missing = as.integer(is.na(subdivision_size)))
 
 # ------------------------------------------------------------------------------
-# Imputation (identical to paper1-gam/analysis.Rmd)
+# Transformation, imputation and sample split, shared with Paper 1. This
+# defines variable_spec, reference_values, factor_references and the three
+# samples (dataset_property_sales, dataset_lot_sales, dataset_properties).
 # ------------------------------------------------------------------------------
 
-dataset <- dataset %>% mutate(year_rebuilt = if_else(is.na(year_rebuilt) | year_rebuilt < reference_values[["year_rebuilt"]],
-                                                     reference_values[["year_rebuilt"]],
-                                                     year_rebuilt))
-
-variables_to_impute <- variable_spec %>%
-                       filter(!is.na(imputation), variable != "year_rebuilt") %>%
-                       pull(variable)
-
-for (v in variables_to_impute) {
-  dataset[[v]] <- replace_na(dataset[[v]], imputation_values[[v]])
-}
-
-dataset <- dataset %>% mutate(number_of_divisions = pmax(1, floor(lot_size / subdivision_size)))
+source(here::here("R", "preprocess.R"), local = knitr::knit_global())
 
 # ------------------------------------------------------------------------------
 # Development-potential variables (new in Paper 2)
@@ -269,33 +216,21 @@ dataset <- dataset %>% mutate(number_of_divisions = pmax(1, floor(lot_size / sub
 # they equal 240 m² and 560 m².
 # ------------------------------------------------------------------------------
 
-dataset <- dataset %>% mutate(floor_area = lot_size * maximum_coverage_percentage / 100,
-                              rest_area = lot_size - floor_area)
+add_development_potential <- function(data) {
+  data %>% mutate(floor_area = lot_size * maximum_coverage_percentage / 100,
+                  rest_area = lot_size - floor_area)
+}
+
+dataset <- add_development_potential(dataset)
+dataset_property_sales <- add_development_potential(dataset_property_sales)
+dataset_lot_sales <- add_development_potential(dataset_lot_sales)
+dataset_properties <- add_development_potential(dataset_properties)
 
 reference_values[["floor_area"]] <- reference_values[["lot_size"]] * reference_values[["maximum_coverage_percentage"]] / 100
 reference_values[["rest_area"]] <- reference_values[["lot_size"]] - reference_values[["floor_area"]]
 
-# ------------------------------------------------------------------------------
-# Separate property sales, lot sales and valuation properties
-# ------------------------------------------------------------------------------
-
 sale_type_levels <- c("Lot sale", "Property sale")
 
-dataset_property_sales <- dataset %>%
-                          filter(type == "Property sale") %>%
-                          mutate(type = factor(type, levels = sale_type_levels),
-                                 type_ordered = ordered(type, levels = sale_type_levels))
-
-dataset_lot_sales <- dataset %>%
-                     filter(type == "Lot sale") %>%
-                     mutate(type = factor(type, levels = sale_type_levels),
-                            type_ordered = ordered(type, levels = sale_type_levels))
-
-dataset_properties <- dataset %>%
-                      filter(type == "Property") %>%
-                      mutate(sales_date_numeric = reference_values[["sales_date_numeric"]])
-
-stopifnot(!anyNA(dataset_property_sales %>% select(-any_of(c("zone", "zoning_use_category")))))
 stopifnot(T_ref == reference_values[["sales_date_numeric"]])
 ```
 
@@ -306,16 +241,9 @@ assignment, the two are compared.
 
 ```{r Cross-validation folds}
 
-assign_cv_folds <- function(data, N, seed = 123) {
-  set.seed(seed)
-  data %>%
-    group_by(municipality) %>%
-    mutate(validation_set = sample(rep(seq_len(N), length.out = n()))) %>%
-    ungroup()
-}
-
-dataset_property_sales_cv <- assign_cv_folds(dataset_property_sales, N = N, seed = 123)
-dataset_lot_sales_cv <- assign_cv_folds(dataset_lot_sales, N = N, seed = 123)
+# Fold assignment shared with Paper 1 (defines assign_cv_folds(),
+# dataset_property_sales_cv and dataset_lot_sales_cv).
+source(here::here("R", "cv.R"), local = knitr::knit_global())
 
 check_folds <- function(current, saved_file) {
   if (!file.exists(saved_file)) {
@@ -621,7 +549,7 @@ plot_scarcity
 ### Distance to the nearest sale
 
 For every valuation property, the distances to the nearest lot sale and to the
-nearest property sale are computed, together with the distance to the 10th
+nearest sale of another property are computed, together with the distance to the 10th
 nearest lot sale as a measure of local support.
 
 ```{r Nearest sales}
@@ -629,14 +557,21 @@ nearest lot sale as a measure of local support.
 coords <- function(data) as.matrix(data[, c("coordinate_east", "coordinate_north")])
 
 nearest_lot <- knn(coords(dataset_lot_sales), coords(dataset_properties), k = 10)
-nearest_sale <- knn(coords(dataset_property_sales), coords(dataset_properties), k = 1)
+nearest_sale <- knn(coords(dataset_property_sales), coords(dataset_properties), k = 5)
+
+# Many valuation properties have themselves been sold, so their nearest
+# property sale is their own. The nearest sale of another property is taken
+# as the nearest sale more than 1 m away.
+first_other_sale <- function(distances, min_distance = 1) {
+  apply(distances, 1, function(d) { d <- d[d > min_distance]; if (length(d) == 0) NA_real_ else d[1] })
+}
 
 stock_distances <- dataset_properties %>%
                    transmute(id, coordinate_east, coordinate_north,
                              municipality_type = factor(as.character(municipality_type), levels = municipality_type_levels),
                              distance_lot_1 = nearest_lot$nn.dists[, 1],
                              distance_lot_10 = nearest_lot$nn.dists[, 10],
-                             distance_sale_1 = nearest_sale$nn.dists[, 1])
+                             distance_sale_1 = first_other_sale(nearest_sale$nn.dists))
 
 summarise_distances <- function(data) {
   data %>% summarise(n = n(),
@@ -644,8 +579,8 @@ summarise_distances <- function(data) {
                      p90_lot_1_km = quantile(distance_lot_1, 0.9) / 1000,
                      share_lot_1_over_5km = mean(distance_lot_1 > 5000),
                      median_lot_10_km = median(distance_lot_10) / 1000,
-                     median_sale_1_km = median(distance_sale_1) / 1000,
-                     p90_sale_1_km = quantile(distance_sale_1, 0.9) / 1000)
+                     median_sale_1_km = median(distance_sale_1, na.rm = TRUE) / 1000,
+                     p90_sale_1_km = quantile(distance_sale_1, 0.9, na.rm = TRUE) / 1000)
 }
 
 distance_table <- bind_rows(stock_distances %>% summarise_distances() %>% mutate(municipality_type = "All"),
