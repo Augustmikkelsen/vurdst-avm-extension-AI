@@ -1,0 +1,137 @@
+# ------------------------------------------------------------------------------
+# Headless runner for the papers in this repository.
+#
+# Usage (from the repository root, e.g. inside tmux):
+#
+#   Rscript run.R                       # = paper1-models paper2
+#   Rscript run.R paper1-models         # fit Paper 1's property models only
+#   Rscript run.R paper2                # knit Paper 2 (needs the Paper 1 models)
+#   Rscript run.R paper1                # knit the full Paper 1 notebook (slow)
+#   Rscript run.R paper1-models paper2 --force   # refit even if models exist
+#
+# Targets
+#   paper1-models  Fits only the four municipality-type GAMs (models_gam2) that
+#                  Paper 2 needs, using the code chunks of paper1-gam/analysis.Rmd,
+#                  and saves them with the fold assignment to output/paper1/saved_files/.
+#                  Skipped if models_gam2.rds already exists (unless --force).
+#   paper1         Knits paper1-gam/analysis.Rmd in full (all three model sets,
+#                  figures, diagnostics and the basis-dimension study).
+#   paper2         Knits paper2-land/analysis.Rmd to output/paper2/.
+#
+# Environment variables
+#   AVM_WORKERS         Number of folds fitted in parallel (default 4). Each fold
+#                       of the Paper 1 GAM needs a lot of memory; see README.
+#   AVM_FORMAT          "html" (default) or "pdf" (needs LaTeX).
+#   PAPER2_RUN_MODELS   "TRUE" to fit the Paper 2 land models (Sections 5-10).
+#   PAPER2_RUN_TEMPORAL "TRUE" to also run temporal validation (refits Paper 1's
+#                       GAM at each cut-off; slow).
+# ------------------------------------------------------------------------------
+
+args <- commandArgs(trailingOnly = TRUE)
+force <- "--force" %in% args
+targets <- setdiff(args, "--force")
+if (length(targets) == 0) targets <- c("paper1-models", "paper2")
+
+valid <- c("paper1-models", "paper1", "paper2")
+if (!all(targets %in% valid)) stop("Unknown target(s): ", paste(setdiff(targets, valid), collapse = ", "),
+                                   ". Valid targets: ", paste(valid, collapse = ", "))
+
+if (!file.exists("vurdst-avm-extension.Rproj")) stop("Run this script from the repository root.")
+root <- normalizePath(".")
+
+# The data contain Danish characters (e.g. the reference municipality Køge).
+if (!isTRUE(l10n_info()[["UTF-8"]])) {
+  stop("R is not running in a UTF-8 locale. Start it with, for example,\n",
+       "  LANG=en_US.UTF-8 Rscript run.R ...")
+}
+
+if (!file.exists(file.path(root, "data", "model_dataset.rds"))) {
+  stop("data/model_dataset.rds not found. Copy it into data/ (see data/README.md).")
+}
+
+workers <- as.integer(Sys.getenv("AVM_WORKERS", "4"))
+format <- match.arg(Sys.getenv("AVM_FORMAT", "html"), c("html", "pdf"))
+output_format <- if (format == "html") "html_document" else "pdf_document"
+
+log_step <- function(...) message(format(Sys.time(), "[%Y-%m-%d %H:%M:%S] "), ...)
+
+# ------------------------------------------------------------------------------
+# Run selected chunks of a notebook, by chunk label, in the global environment
+# ------------------------------------------------------------------------------
+
+run_chunks <- function(rmd, labels) {
+  purled <- tempfile(fileext = ".R")
+  knitr::purl(rmd, output = purled, quiet = TRUE, documentation = 1)
+  code <- readLines(purled, encoding = "UTF-8")
+  starts <- grep("^## ----", code)
+  chunk_labels <- sub(",.*$", "", sub("^## ----(.*?)-*$", "\\1", code[starts], perl = TRUE))
+  chunk_labels <- trimws(chunk_labels)
+  ends <- c(starts[-1] - 1, length(code))
+  for (label in labels) {
+    j <- which(chunk_labels == label)
+    if (length(j) != 1) stop("Chunk '", label, "' not found in ", rmd)
+    log_step("Running chunk '", label, "'")
+    eval(parse(text = code[starts[j]:ends[j]], encoding = "UTF-8"), envir = globalenv())
+  }
+}
+
+# ------------------------------------------------------------------------------
+# Targets
+# ------------------------------------------------------------------------------
+
+fit_paper1_models <- function() {
+  dir_paper1 <- file.path(root, "output", "paper1")
+  model_file <- file.path(dir_paper1, "saved_files", "models_gam2.rds")
+  if (file.exists(model_file) && !force) {
+    log_step("Paper 1 property models exist (", model_file, "); skipping. Use --force to refit.")
+    return(invisible())
+  }
+
+  dir.create(dir_paper1, recursive = TRUE, showWarnings = FALSE)
+  old_wd <- setwd(dir_paper1)  # the notebook writes to saved_files/ and checkpoints/
+  on.exit(setwd(old_wd), add = TRUE)
+
+  rmd <- file.path(root, "paper1-gam", "analysis.Rmd")
+  run_chunks(rmd, c("paths", "setup", "Load dataset", "Variable conversion and imputation",
+                    "Cross-validation", "GAM 2"))
+
+  future::plan(future::multisession, workers = workers)
+  source(file.path(root, "R", "fit.R"), local = globalenv())
+
+  log_step("Fitting the municipality-type GAM for ", N, " folds with ", workers, " worker(s)")
+  models_gam2 <- fit_ensemble(data = dataset_property_sales_cv,
+                              formula = gam2_formula,
+                              N = N,
+                              fraction = 1.0,
+                              checkpoint_prefix = "gam2")
+  saveRDS(models_gam2, "saved_files/models_gam2.rds")
+  log_step("Saved ", file.path(dir_paper1, "saved_files", "models_gam2.rds"))
+  future::plan(future::sequential)
+}
+
+knit_notebook <- function(rmd, paper) {
+  out_dir <- file.path(root, "output", paper)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  log_step("Knitting ", rmd, " to ", out_dir)
+  rmarkdown::render(file.path(root, rmd),
+                    output_format = output_format,
+                    output_dir = out_dir,
+                    intermediates_dir = out_dir,
+                    envir = new.env(parent = globalenv()),
+                    quiet = FALSE)
+}
+
+t0 <- Sys.time()
+for (target in targets) {
+  log_step("=== Target: ", target)
+  switch(target,
+         "paper1-models" = fit_paper1_models(),
+         "paper1" = knit_notebook("paper1-gam/analysis.Rmd", "paper1"),
+         "paper2" = {
+           if (!file.exists(file.path(root, "output", "paper1", "saved_files", "models_gam2.rds"))) {
+             stop("Paper 2 needs output/paper1/saved_files/models_gam2.rds. Run the paper1-models target first.")
+           }
+           knit_notebook("paper2-land/analysis.Rmd", "paper2")
+         })
+}
+log_step("All targets done in ", format(round(difftime(Sys.time(), t0, units = "hours"), 2)))

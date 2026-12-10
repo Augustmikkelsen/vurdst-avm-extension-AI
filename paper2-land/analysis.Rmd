@@ -117,8 +117,9 @@ learning_fractions <- c(0.1, 0.25, 0.5, 0.75, 1)
 min_lots_per_segment <- 50  # floor on training lots per municipality type in the learning curve
 
 # Switches
-run_models      <- FALSE  # fit land models (Sections 5-10)
-run_temporal_cv <- FALSE  # refit the property model at each temporal cut-off (slow)
+# Both default to FALSE; run.R sets them through environment variables.
+run_models      <- as.logical(Sys.getenv("PAPER2_RUN_MODELS", "FALSE"))    # fit land models (Sections 5-10)
+run_temporal_cv <- as.logical(Sys.getenv("PAPER2_RUN_TEMPORAL", "FALSE"))  # refit the property model at each temporal cut-off (slow)
 use_cache       <- TRUE   # reuse cached results in saved_files_v2/cache
 
 # Optional input files. They are used only if they exist.
