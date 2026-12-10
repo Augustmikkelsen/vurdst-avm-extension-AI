@@ -1,0 +1,44 @@
+# ------------------------------------------------------------------------------
+# Data: never committed. Sale-level data are downloaded from Zenodo or obtained
+# locally (see README). Only the two small public lookup tables are tracked.
+# ------------------------------------------------------------------------------
+*.rds
+*.RDS
+*.rda
+*.RData
+*.feather
+*.parquet
+*.fst
+*.csv
+*.zip
+!geographical_subdivisions.csv
+!coordinates_ocean_land.csv
+!data/geographical_subdivisions.csv
+!data/coordinates_ocean_land.csv
+
+# Generated outputs and caches
+saved_files/
+saved_files_v2/
+checkpoints/
+cache/
+*_cache/
+*_files/
+Paper_figures/
+
+# Knitted documents and LaTeX by-products
+*.pdf
+*.html
+*.tex
+*.log
+*.aux
+
+# Internal Vurderingsstyrelsen material and notes (keep out of this repository)
+*.pptx
+*.docx
+*_notes.md
+
+# R / RStudio
+.Rhistory
+.RData
+.Rproj.user/
+.Ruserdata
