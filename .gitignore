@@ -11,12 +11,17 @@
 *.fst
 *.csv
 *.zip
-!geographical_subdivisions.csv
-!coordinates_ocean_land.csv
 !data/geographical_subdivisions.csv
 !data/coordinates_ocean_land.csv
 
-# Generated outputs and caches
+# data/ holds datasets locally; only its README and the lookups are tracked
+data/*
+!data/README.md
+!data/geographical_subdivisions.csv
+!data/coordinates_ocean_land.csv
+
+# Generated outputs and caches (all paper outputs go to output/<paper>/)
+output/
 saved_files/
 saved_files_v2/
 checkpoints/

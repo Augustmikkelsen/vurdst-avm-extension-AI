@@ -7,6 +7,12 @@ header-includes:
   - \usepackage{xcolor}
 ---
 
+```{r data-dir, include=FALSE}
+# All inputs and outputs of this notebook live in data/ (gitignored).
+if (!dir.exists(here::here("data"))) dir.create(here::here("data"))
+knitr::opts_knit$set(root.dir = here::here("data"))
+```
+
 This notebook generates the dataset of Danish single family properties, property sales and lot sales used as input for the statistical analysis. 
 
 ```{r setup,  eval=TRUE, include=FALSE}

@@ -1,0 +1,808 @@
+---
+title: "Paper III: On the Accuracy of Hedonic Real Estate Models"
+author: "August E. G. Mikkelsen"
+date: "`r Sys.Date()`"
+output: pdf_document
+header-includes:
+  - \usepackage{xcolor}
+---
+
+This notebook contains the analysis for Paper III, "On the Accuracy of Hedonic
+Real Estate Models". It was split out of the original `Analysis.Rmd`: Sections
+1 and 2 (setup, data, preprocessing, folds) are shared with Paper I, and
+Section 5 is the Paper III section as it stood in `Analysis.Rmd`.
+
+**Work in progress.** The Paper III chunks were `eval=FALSE` in the original
+and are unchanged here. They still refer to objects that are not defined
+anywhere (e.g. `dataset_sales`), and `fit_fold()` is called with `k_spatial`/
+`k_other` instead of a `formula`. These need fixing before the chunks are run.
+
+
+```{r paths, include=FALSE}
+# Shared paths and loaders; all outputs of this notebook go to output/paper3/.
+source(here::here("R", "paths.R"))
+knitr::opts_knit$set(root.dir = paper_output_dir("paper3"))
+```
+
+# 1. Reproducibility and setup 
+
+```{r setup, eval=TRUE, message=FALSE, warning=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(ggpubr)
+library(mgcv)
+library(gratia) 
+library(knitr)
+library(patchwork)
+library(lubridate)
+library(future)
+library(future.apply)
+library(rlang)
+library(stringr)
+library(furrr)
+library(xgboost)
+library(caret)
+library(Hmisc)
+library(kableExtra)
+library(nabor)
+library(purrr)
+library(ggrastr)
+library(ggridges)
+library(gridExtra)
+library(forcats)
+library(pheatmap)
+library(viridis)
+library(viridisLite)
+library(cowplot)
+library(scico)
+library(scales)
+
+# Global parameters
+set.seed(123) # for reproducibility
+N <- 4 # number of CV folds
+k_spatial = 1500 # initial number of basis functions used in the spatial smooths
+k_other = 10 # initial number of basis functions used for other smooths
+load <- FALSE # determines whether or not to preload models in the various chunks
+plan(multisession, workers = N) #do as much as possible in parallel
+options(future.globals.maxSize = 10 * 1024^3) #increase maxSize for future to handle large models
+
+#Create a saved files folder and checkpoints folder is these do not already exist
+for (f in c("saved_files", "checkpoints")) {
+  if (!dir.exists(f)) {
+    dir.create(f, recursive = TRUE)
+    message(sprintf("Created folder: %s", f))
+  } else {
+    message(sprintf("Folder already exists: %s", f))
+  }
+}
+```
+
+
+
+# 2. Data
+
+## 2.1 Analysis dataset
+
+The analysis is based on the processed dataset constructed in Datasets.Rmd.
+It contains single-family property sales and vacant-lot sales in Denmark from
+1 January 2014 to 1 January 2024, together with single-family properties as of
+1 January 2024. The dataset is not included in the repository: it is read
+from data/model_dataset.rds (see data/README.md) and is loaded below together
+with the coordinate grid used in the spatial analyses.
+
+```{r Load dataset}
+
+# Coordinate grid used for spatial analyses
+coordinate_grid <- load_coordinate_grid()
+
+# Final analysis dataset
+dataset <- load_model_dataset()
+
+# Number of observations by type
+table(dataset$type)
+
+```
+
+## 2.2 Variable transformation and imputation
+
+Prior to the analyses, categorical variables are converted to factors and
+missing values are imputed according to the following rules:
+
+- year_rebuilt: Missing values and rebuilding years before 1970 are replaced
+  by 1970.
+
+- maximum_coverage_percentage: Missing values are imputed to 30%,
+  corresponding to a typical allowed building coverage percentage in Denmark.
+
+- subdivision_size: Missing values are imputed to 700 m².
+
+- Distance variables: Missing values are replaced by the maximum measurement
+  threshold of the respective variable.
+
+Additionally, the following auxiliary variables are constructed:
+
+- sales_date_numeric: A continuous decimal-year representation of the
+  transaction date.
+
+- number_of_divisions: The lot size divided by the minimum subdivision size,
+  rounded down to the nearest integer and bounded below by one.
+
+A set of reference values is furthermore defined for the continuous and
+categorical variables. These values are used to center the model specifications
+in the subsequent analyses. Where applicable, the reference values coincide
+with the corresponding imputation values. The remaining values are chosen to
+represent a typical single-family house on a typical lot.
+
+Finally, the dataset is separated into property sales, lot sales, and valuation
+properties. For the property and lot sales, the sale type is represented by
+both an unordered and an ordered factor for use in the subsequent model
+specifications.
+
+```{r Variable conversion and imputation, results='hide'}
+
+source(here::here("R", "preprocess.R"), local = knitr::knit_global())
+
+```
+
+## 2.3 Cross-validation design
+
+Property sales and lot sales are partitioned into four cross-validation folds
+($N=4$). Fold assignment is performed separately within each municipality to
+obtain approximately balanced representation of municipalities across folds.
+The resulting folds are subsequently used both to estimate out-of-sample
+predictive performance and to assess the robustness of the fitted models to
+perturbations of the training data. The same property-sale folds are used
+across all model specifications to ensure that their predictive performance is
+evaluated on identical validation samples.
+
+
+```{r Cross-validation, results='hide'}
+
+source(here::here("R", "cv.R"), local = knitr::knit_global())
+
+table(dataset_property_sales_cv$validation_set, useNA = "ifany")
+table(dataset_lot_sales_cv$validation_set, useNA = "ifany")
+
+```
+
+
+## 2.4 Fitting helpers
+
+`fit_fold()` and `fit_ensemble()` are shared with Paper I.
+
+```{r Fitting helpers}
+source(here::here("R", "fit.R"), local = knitr::knit_global())
+```
+
+
+# 3. Paper III: On the Accuracy of Hedonic Real Estate Models 
+
+## 3.1 Learning curves
+The code below fits a list of models to increasing fractions of the training set and assesses their validation LMAPE. Learning curves for each municipality type are then plotted.
+
+```{r Learning curves, eval=FALSE, echo=TRUE, warning=FALSE, results = 'hide'}
+fractions <- c(0.1, 0.2, 0.5, 1.0)
+folds <- 1:N
+
+model_grid_fraction <- expand.grid(fold = folds, fraction = fractions)
+
+if (load) {
+  models_fraction <- readRDS("saved_files/models_fraction.rds")
+} else {
+  
+  models_fraction <- future_lapply(seq_len(nrow(model_grid_fraction)), function(idx) {
+    row <- model_grid_fraction[idx, ]
+    
+    fit_fold(
+      i = row$fold,
+      data = dataset_property_sales_cv,
+      k_spatial = k_spatial,
+      k_other = k_other,
+      fraction = row$fraction,
+      checkpoint_prefix = paste0("fraction_", row$fraction)
+    )
+  })
+  
+  names(models_fraction) <- paste0(
+    "Model", model_grid_fraction$fold,
+    "_", model_grid_fraction$fraction
+  )
+  
+  saveRDS(models_fraction, "saved_files/models_fraction.rds")
+}
+
+
+get_residuals_fraction <- function(models, dataset, grid_df) {
+  
+  residual_list <- future_lapply(seq_along(models), function(i) {
+    
+    model_name <- names(models)[i]
+    model <- models[[i]]
+    row <- grid_df[i, ]
+    fold <- row$fold
+    frac <- row$fraction
+    
+    predicted_sales_price <- predict.gam(model, newdata = dataset, type = "response")
+    
+    tibble(
+      sales_price = dataset$sales_price,
+      predicted_sales_price = predicted_sales_price,
+      residual_sales_price = predicted_sales_price - dataset$sales_price,
+      residual_sales_price_percent = (predicted_sales_price - dataset$sales_price) / dataset$sales_price * 100,
+      residual_sales_price_log = log(predicted_sales_price) - log(dataset$sales_price),
+      validation = dataset$validation_set == fold,
+      municipality_type = dataset$municipality_type,
+      Model = paste0("Model", fold),
+      fraction = frac
+    )
+  })
+  
+  bind_rows(residual_list)
+}
+
+residual_df_fraction <- get_residuals_fraction(
+  models = models_fraction,
+  dataset = dataset_property_sales_cv,
+  grid_df = model_grid_fraction
+)
+
+saveRDS(residual_df_fraction, "saved_files/residual_df_fraction.rds")
+
+performance_fraction <- residual_df_fraction %>%
+                        filter(validation) %>%
+                        group_by(fraction, municipality_type) %>%
+                        summarise(LMAPE = mean(abs(residual_sales_price_log)),
+                                  .groups = "drop")
+
+plot_learning_curves <- ggplot(performance_fraction,
+                               aes(x = fraction, 
+                                   y = LMAPE, 
+                                   color = municipality_type)) +
+                        geom_line(linewidth = 1) +
+                        geom_point() +
+                        scale_x_continuous(labels = scales::percent_format(accuracy = 1)) +
+                        labs(x = "Percentage of training set",
+                             y = "Validation LMAPE",
+                             color = "Municipality type") +
+                        theme_minimal()
+
+saveRDS(plot_learning_curves, "saved_files/plot_learning_curves.rds")
+print(plot_learning_curves)
+
+```
+
+
+## 3.2 Market noise and other models
+The code below estimates the market noise based on properties sold twice and compares this to the error obtained using our GAM model as well as an XGboost model. 
+
+```{r Market noise, eval=FALSE, echo=TRUE, warning=FALSE, results = 'hide'}
+
+
+### Identify double sales and discard those with changes to interior between sales
+dataset_sales <- dataset_sales %>%
+                 group_by(id) %>%
+                 mutate(n = n()) %>%
+                 ungroup() %>%
+                 arrange(id)
+
+other_sales <- dataset_sales %>% filter(n != 2)
+double_sales <- dataset_sales %>% filter(n == 2)
+
+double_sales <- double_sales %>%
+                group_by(id) %>%
+                filter(year_rebuilt < 2014,
+                       n_distinct(living_space) == 1,
+                       n_distinct(lot_size) == 1,
+                       n_distinct(year_built) == 1,
+                       n_distinct(house_type) == 1,
+                       n_distinct(number_of_floors) == 1,
+                       n_distinct(number_of_rooms) == 1,
+                       n_distinct(number_of_bathrooms) == 1,
+                       n_distinct(roof_type) == 1,
+                       n_distinct(heating_type) == 1,
+                       n_distinct(wall_type) == 1) %>%
+                ungroup()
+
+
+### Fit models to other sales and evaluate on double sales
+
+# 1. Indexation model
+
+if (load){
+
+  time_model <- readRDS("saved_files/time_model.rds")
+
+} else{
+
+  time_model <- gam(sales_price ~ 
+                    municipality_type + 
+                    s(sales_date_numeric, k = k_other, by = municipality_type, pc = 2024),
+                    data = other_sales,
+                    family = tw(link=log),
+                    method = "REML")
+
+  saveRDS(time_model, "saved_files/time_model.rds")
+
+}
+
+
+#index double sales
+time_model_terms <- as.data.frame(predict.gam(time_model, double_sales, type = "terms"))
+time_adjustment <- as.vector(rowSums(time_model_terms[, grepl("sales_date_numeric", colnames(time_model_terms)), drop = FALSE]))
+
+double_sales <- double_sales %>% mutate(log_sales_price = log(sales_price),
+                                        log_sales_price_indexed = log_sales_price - time_adjustment,
+                                        sales_price_indexed = exp(log_sales_price_indexed))
+
+#index other sales
+time_model_terms <- as.data.frame(predict.gam(time_model, other_sales, type = "terms"))
+time_adjustment <- as.vector(rowSums(time_model_terms[, grepl("sales_date_numeric", colnames(time_model_terms)), drop = FALSE]))
+other_sales <- other_sales %>% mutate(log_sales_price = log(sales_price),
+                                      log_sales_price_indexed = log_sales_price - time_adjustment,
+                                      sales_price_indexed = exp(log_sales_price_indexed))
+
+#calculate lagged values
+double_sales_lagged <- double_sales %>%
+                       arrange(id, sales_date) %>%
+                       group_by(id) %>%
+                       mutate(sales_price_diff_indexed_log = log_sales_price_indexed - lag(log_sales_price_indexed),
+                              avg_price = (sales_price_indexed + lag(sales_price_indexed)) / 2,
+                              sales_date_diff = sales_date_numeric - lag(sales_date_numeric)) %>%
+                       ungroup()
+
+# 2. GAM model
+
+if (load){
+
+  gam_model <- readRDS("saved_files/gam_model.rds")
+
+} else{
+
+  gam_model <- bam(sales_price_indexed ~ 
+                   s(coordinate_east, coordinate_north, k = k_spatial, pc = c(697000, 6150000)) +
+                   s(year_built, k = k_other, by = municipality_type, pc = 1970) +
+                   s(year_rebuilt, k = k_other, by = municipality_type, pc = 1970) +
+                   s(living_space, k = k_other, by = municipality_type, pc = 140) +
+                   s(lot_size, k = k_other, by = municipality_type, pc = 800) +
+                   s(coast_distance, k = k_other, pc = 1500) +
+                   s(lake_distance, k = k_other, pc = 500) +
+                   s(stream_distance, k = k_other, pc = 1000) +
+                   s(road_distance, k = k_other, pc = 2000) +
+                   s(highway_distance, k = k_other, pc = 2000) +
+                   s(train_station_distance, k = k_other, pc = 2000) +
+                   s(railway_distance, k = k_other, pc = 1000) +
+                   s(windturbine_distance, k = k_other, pc = 3000) +
+                   s(ocean_view, k = k_other, pc = 0) +
+                   s(lake_view, k = k_other, pc = 0) +
+                   s(forest_size, k = k_other, pc = 0) +
+                   s(number_of_bathrooms, k = 2, by = municipality_type, pc = 1) +
+                   house_type*municipality_type +
+                   roof_type*municipality_type +
+                   wall_type*municipality_type +
+                   heating_type*municipality_type,
+                   data = other_sales,
+                   family = tw(link=log),
+                   method = "fREML")
+
+
+  saveRDS(gam_model, "saved_files/gam_model.rds")
+}
+
+double_sales <- double_sales %>% 
+                mutate(predictions_gam = predict.gam(gam_model, double_sales, type = "link"),
+                       residuals_gam =  log_sales_price_indexed - predictions_gam)
+
+other_sales <- other_sales %>% 
+               mutate(predictions_gam = predict.gam(gam_model, other_sales, type = "link"),
+                      residuals_gam =  log_sales_price_indexed - predictions_gam)
+
+# 3. XGboost Models (fitted to log sales prices and GAM residuals)
+
+dummy_model_other <- dummyVars(~ roof_type +
+                                 wall_type +
+                                 heating_type +
+                                 house_type +
+                                 municipality_type + 
+                                 municipality +
+                                 province +
+                                 region,
+                               data = other_sales)
+
+categorical_encoded_other <- predict(dummy_model_other, newdata = other_sales)
+
+X_other <- other_sales %>%
+           select(coordinate_east,
+                  coordinate_north,
+                  number_of_bathrooms,
+                  number_of_rooms,
+                  number_of_floors,
+                  year_built,
+                  year_rebuilt,
+                  living_space,
+                  lot_size,
+                  coast_distance,
+                  lake_distance,
+                  stream_distance,
+                  road_distance,
+                  highway_distance,
+                  train_station_distance,
+                  railway_distance,
+                  windturbine_distance,
+                  forest_size,
+                  ocean_view,
+                  lake_view) %>%
+            as.matrix()
+
+X_full_other <- cbind(X_other, categorical_encoded_other)
+
+if (load){
+
+  xgb_model <- readRDS("saved_files/xgb_model.rds")
+  xgb_model_residuals <- readRDS("saved_files/xgb_model_residuals.rds")
+
+} else{
+
+  #on log sales price
+  dtrain <- xgb.DMatrix(data = X_full_other, label = other_sales$log_sales_price_indexed)
+
+  xgb_model <- xgboost(
+    data = dtrain,
+    objective = "reg:squarederror",
+    nrounds = 1000,
+    max_depth = 12,
+    eta = 0.1,
+    subsample = 0.8,
+    colsample_bytree = 0.8,
+    verbose = 1
+  )
+
+  saveRDS(xgb_model, "saved_files/xgb_model.rds")
+  
+  #on log residuals
+  dtrain <- xgb.DMatrix(data = X_full_other, label = other_sales$residuals_gam)
+
+  xgb_model_residuals <- xgboost(
+    data = dtrain,
+    objective = "reg:squarederror",
+    nrounds = 1000,
+    max_depth = 12,
+    eta = 0.1,
+    subsample = 0.8,
+    colsample_bytree = 0.8,
+    verbose = 1
+  )
+
+  saveRDS(xgb_model_residuals, "saved_files/xgb_model_residuals.rds")
+
+}
+
+
+categorical_encoded_double <- predict(dummy_model_other, newdata = double_sales)
+
+X_double <- double_sales %>%
+            select(coordinate_east,
+                   coordinate_north,
+                   number_of_bathrooms,
+                   number_of_rooms,
+                   number_of_floors,
+                   year_built,
+                   year_rebuilt,
+                   living_space,
+                   lot_size,
+                   coast_distance,
+                   lake_distance,
+                   stream_distance,
+                   road_distance,
+                   highway_distance,
+                   train_station_distance,
+                   railway_distance,
+                   windturbine_distance,
+                   forest_size,
+                   ocean_view,
+                   lake_view) %>%
+            as.matrix()
+
+X_full_double <- cbind(X_double, categorical_encoded_double)
+
+missing_cols <- setdiff(colnames(X_full_other), colnames(X_full_double))
+
+if (length(missing_cols) > 0) {
+  
+  X_full_double <- cbind(X_full_double,
+                         matrix(0, nrow = nrow(X_full_double), ncol = length(missing_cols), dimnames = list(NULL, missing_cols)))
+}
+
+X_full_double <- X_full_double[, colnames(X_full_other), drop = FALSE]
+
+double_sales <- double_sales %>% 
+                mutate(residuals_xgb = log_sales_price_indexed - predict(xgb_model, X_full_double),
+                       residuals_hybrid = residuals_gam - predict(xgb_model_residuals, X_full_double))
+
+
+# 4. Noise model
+
+if (load){
+
+  noise_model <- readRDS("saved_files/noise_model.rds")
+
+} else{
+
+  noise_model <- gam(sales_price_diff_indexed_log ~ s(avg_price),
+                     data = double_sales_lagged,
+                     family = gaussian())
+
+
+  saveRDS(noise_model, "saved_files/noise_model.rds")
+
+}
+
+
+### Make scatter plot with errors
+double_sales_lagged$residuals_noise <- NA
+double_sales_lagged$residuals_noise[which(!is.na(double_sales_lagged$sales_date_diff))] <- residuals(noise_model)/sqrt(2)
+
+smooth_data <- bind_rows(double_sales_lagged %>% 
+                         transmute(x = avg_price / 1e6, y = abs(residuals_noise), Model = "Market noise"),
+                         double_sales %>%
+                         transmute(x = sales_price / 1e6, y = abs(residuals_gam), Model = "GAM"),
+                         double_sales %>%
+                         transmute(x = sales_price / 1e6, y = abs(residuals_xgb), Model = "XGBoost"),
+                         double_sales %>%
+                         transmute(x = sales_price / 1e6, y = abs(residuals_hybrid), Model = "Hybrid model"))
+
+plot_market_noise <- ggplot(data = double_sales_lagged,
+                     aes(x = avg_price / 1e6, y = residuals_noise)) +
+                     geom_point(size = 0.3) +
+                     geom_smooth(data = smooth_data,
+                                 aes(x = x, y = y, color = Model),
+                                 method = "gam", formula = y ~ s(x),
+                                 se = TRUE, 
+                                 linewidth = 1) +
+                     labs(x = "Average price [million DKK]",
+                          y = "Log residuals",
+                          color = "Model",
+                          linetype = NULL) +
+                     ylim(-1, 1) +
+                     xlim(0, 15) +
+                     theme_minimal() +
+                     theme(text = element_text(size = 12),
+                           legend.position = c(0.95, 0.65),
+                           legend.title = element_text(size = 12),  
+                           legend.text = element_text(size = 10))
+
+saveRDS(plot_market_noise, "saved_files/plot_market_noise.rds")
+print(plot_market_noise)
+
+
+
+```
+
+
+### 5.3 Number of folds for model ensemble
+The code below fits the model ensemble for numbers of fold for the model ensembles and examines the ensemble spread af a function of this.
+
+```{r Number of folds, eval=FALSE, echo=TRUE, warning=FALSE, results='hide'}
+if (load) {
+  models_folds <- readRDS("saved_files/models_folds.rds")
+  data_folds <- readRDS("saved_files/data_folds.rds")
+} else {
+
+  N_values <- c(2,3,4,8)
+
+  data_folds <- lapply(N_values, function(N_current) {assign_cv_folds(dataset_sales, N = N_current, seed = 123)})
+  
+  names(data_folds) <- paste0("N", N_values)
+
+  models_folds <- lapply(seq_along(N_values), function(j) {
+    
+    N_current <- N_values[j]
+    data_current <- data_folds[[j]]
+
+    models_current <- future_lapply(1:N_current, function(i) {
+      
+      fit_fold(i = i,
+               data = data_current,
+               k_spatial = k_spatial,
+               k_other = k_other,
+               fraction = 1.0,
+               checkpoint_prefix = paste0("N", N_current))
+      })
+
+    names(models_current) <- paste0("Model", 1:N_current)
+    models_current
+    
+    })
+  
+  
+  names(models_folds) <- paste0("N", N_values)
+
+  saveRDS(models_folds, "saved_files/models_folds.rds")
+  saveRDS(data_folds, "saved_files/data_folds.rds")
+}
+
+get_ensemble_spread <- function(model_list, dataset, N_value) {
+
+  predictions <- imap(model_list, function(model, name) {
+    preds <- predict.gam(model, dataset, type = "link", se.fit = FALSE)
+    tibble(!!paste0("pred_", name) := as.vector(preds))
+  })
+
+  pred_matrix <- bind_cols(predictions)
+  pred_cols <- grep("^pred_", names(pred_matrix), value = TRUE)
+
+  spread_df <- bind_cols(dataset, pred_matrix) %>%
+               rowwise() %>%
+               mutate(sigma_Ensemble = sd(c_across(all_of(pred_cols)))) %>%
+               ungroup() %>%
+               mutate(N = N_value)
+
+  spread_df
+}
+
+property_spread_folds <- bind_rows(
+  lapply(names(models_folds), function(name) {
+    N_current <- as.numeric(sub("^N", "", name))
+    get_ensemble_spread(
+      model_list = models_folds[[name]],
+      dataset = dataset_properties,
+      N_value = N_current
+    )
+  })
+)
+
+saveRDS(property_spread_folds, "saved_files/property_spread_folds.rds")
+
+spread_summary <- property_spread_folds %>%
+                  group_by(N) %>%
+                  summarise(q05 = quantile(sigma_Ensemble, 0.05, na.rm = TRUE),
+                            median = median(sigma_Ensemble, na.rm = TRUE),
+                            q95 = quantile(sigma_Ensemble, 0.95, na.rm = TRUE),
+                            mean = mean(sigma_Ensemble, na.rm = TRUE),
+                            .groups = "drop")
+
+saveRDS(spread_summary, "saved_files/spread_summary_folds.rds")
+
+plot_folds_spread <- ggplot(spread_summary, aes(x = N)) +
+                     geom_ribbon(aes(ymin = q05, ymax = q95), alpha = 0.2, fill = "grey70") +
+                     geom_line(aes(y = median), linewidth = 1) +
+                     geom_point(aes(y = median), size = 2) +
+                     labs(x = "Number of folds",
+                          y = expression(sigma[Ensemble]),
+                          title = "Ensemble spread across valuation properties by number of folds")
+
+saveRDS(plot_folds_spread, "saved_files/plot_folds_spread.rds")
+print(plot_folds_spread)
+
+```
+
+
+## 3.4 Interplay between market noise and data scarcity
+The code below examines the interplay between and noise and data scarcity by examining the validation LMAPE in the 2D space of KNN-averaged sales densities and sales prices. 
+
+```{r Interplay, eval=FALSE, echo=TRUE, warning=FALSE, results = 'hide'}
+
+# Parameters
+K <- 100 #number of neighbors to average over
+N <- 3 #number of clusters in each direction
+log_scale <- TRUE #perform partitioning on log scale
+
+# Split data
+test_set <- dataset %>% filter(test_set)
+training_set <- dataset %>% filter(validation_set != 1, !test_set)
+
+# Predict log price
+test_set$sales_price_predicted_log <- as.vector(
+  predict.gam(models$Model1, test_set, type = "link")
+)
+
+# Find spatial neighbors
+neighbors <- knn(
+  data = training_set[, c("coordinate_east", "coordinate_north")],
+  query = test_set[, c("coordinate_east", "coordinate_north")],
+  k = K,
+  radius = 0
+)
+
+distance_matrix <- neighbors$nn.dists
+id_matrix <- neighbors$nn.idx
+
+# Compute local sales densities
+test_set$sales_density <- apply(distance_matrix, 1, function(dists) {
+  K / (pi * (0.001 * max(dists))^2)
+})
+
+# Compute average sales price of neighbors
+test_set$avg_sales_price <- vapply(
+  1:nrow(test_set),
+  function(j) mean(training_set$sales_price[id_matrix[j, ]]),
+  numeric(1)
+)
+
+# Compute residuals in log space
+test_set$resid_sales_price_log <- test_set$sales_price_predicted_log - log(test_set$sales_price)
+
+#Find clusters
+price_vec <- if (log_scale) log1p(test_set$avg_sales_price) else test_set$avg_sales_price
+density_vec <- if (log_scale) log1p(test_set$sales_density) else test_set$sales_density
+price_clusters <- kmeans(price_vec, centers = N)$cluster
+density_clusters <- kmeans(density_vec, centers = N)$cluster
+price_order <- rank(tapply(test_set$avg_sales_price, price_clusters, mean, na.rm = TRUE))
+density_order <- rank(tapply(test_set$sales_density, density_clusters, mean, na.rm = TRUE))
+
+test_set <- test_set %>%
+            mutate(price_cluster = price_clusters,
+                   density_cluster = density_clusters,
+                   price_group = factor(price_order[price_cluster],
+                   labels = c("Low price", "Medium price", "High price")),
+                   density_group = factor(density_order[density_cluster],
+                   labels = c("Low density", "Medium density", "High density")),
+                   price_density_label = paste(price_group, density_group, sep = ", "))
+
+plot_clusters <- ggplot(test_set, aes(x = sales_density, 
+                                      y = avg_sales_price, 
+                                      color = price_density_label, 
+                                      shape = municipality_type)) +
+                 geom_point(alpha = 0.6, size = 1.5) +
+                 scale_color_brewer(palette = "Set1") +
+                 scale_x_continuous(trans = "log1p") +
+                 scale_y_continuous(trans = "log1p") +
+                 scale_shape_discrete(name = "Municipality type") +  
+                 labs(x = expression("Sales density [sales per km"^2*"]"),
+                      y = "Average sales price [DKK]",
+                      color = "Cluster") + 
+                 theme_minimal()
+
+saveRDS(plot_clusters, "saved_files/plot_clusters.rds")
+print(plot_clusters)
+
+
+#Plot clusters geographically
+plot_clusters_geographically <- ggplot() +
+                                # Add land/ocean contour
+                                geom_contour(data = coordinate_grid,
+                                             aes(x = coordinate_east, 
+                                                 y = coordinate_north, 
+                                                 z = as.numeric(!ocean)),
+                                             color = "black", size = 0.4) +
+                                # Add price-density group points
+                                geom_point(data = test_set,
+                                           aes(x = coordinate_east, 
+                                               y = coordinate_north, 
+                                               color = price_density_label),
+                                           size = 0.5, alpha = 0.7) +
+                                scale_color_brewer(palette = "Set1") +
+                                coord_fixed() +
+                                theme_void(base_size = 10) +
+                                theme(legend.position = "none",
+                                      plot.background = element_rect(fill = "white", color = NA),
+                                      panel.background = element_rect(fill = "white", color = NA))
+
+saveRDS(plot_clusters_geographically, "saved_files/plot_clusters_geographically.rds")
+print(plot_clusters_geographically)
+
+
+
+#Examine interplay between model performance and clusters
+binned_data <- test_set %>%
+               filter(!is.na(price_group), !is.na(density_group)) %>%
+               group_by(price_group, density_group) %>%
+               summarise(count = n(),
+                         mean_abs_resid = mean(abs(resid_sales_price_log), na.rm = TRUE),
+                         .groups = "drop")
+
+plot_interplay <- ggplot(binned_data, aes(x = density_group, 
+                                          y = price_group, 
+                                          fill = mean_abs_resid)) +
+                  geom_tile(color = "white") +
+                  geom_text(aes(label = count), color = "black", size = 3) +
+                  scale_fill_viridis_c(name = "LMAPE") +
+                  labs(x = NULL,
+                       y = NULL) + 
+                  theme_minimal()
+
+saveRDS(plot_interplay, "saved_files/plot_interplay.rds")
+print(plot_interplay)
+
+```

@@ -1,0 +1,16 @@
+# data/
+
+Datasets are kept here locally and are **never committed**. Everything in this
+folder except this README and the two lookup tables is gitignored.
+
+| File | Tracked | Where it comes from |
+|---|---|---|
+| `geographical_subdivisions.csv` | yes | Public classification of Danish municipalities (region, landsdel, municipality group). Used by `data-raw/01_extract.R`. |
+| `coordinates_ocean_land.csv` | yes | Coordinate grid of Denmark with a land/ocean flag. Used for spatial plots. |
+| `vurderingsejendomme.rds`, `ejendomssalg.rds`, `grundsalg.rds` | no | Intermediate extracts. Downloaded from Zenodo record [21359555](https://zenodo.org/records/21359555) by `data-raw/02_build_dataset.Rmd` (or produced internally by `data-raw/01_extract.R`). |
+| `model_dataset.rds` | no | Final analysis dataset used by all papers. Built by `data-raw/02_build_dataset.Rmd`, or copied here from a local/internal copy. Loaded with `load_model_dataset()` from `R/paths.R`. |
+| `*_ny.rds`, `model_dataset_ny.rds` | no | Experimental rebuild from `data-raw/experimental/`. Not used by the papers. Loaded with `load_model_dataset("ny")`. |
+| `lot_sales_prefilter.rds`, `construction_cost.rds` | no | Optional inputs for Paper 2. Used only if present. |
+
+`model_dataset.rds` contains sale-level data. Do not commit it, here or in any
+other public place.

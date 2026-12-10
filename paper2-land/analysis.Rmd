@@ -1,0 +1,1860 @@
+---
+title: "Analysis for Paper 2: Land mass appraisal with standardized property values"
+author: "August E. G. Mikkelsen"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+This notebook contains the analysis for the paper on land mass appraisal of
+Danish single-family lots. It compares the grundværdikurve (GVK) with the
+vacant-land, residual and hedonic approaches to land valuation.
+
+Three versions of the GVK are distinguished throughout:
+
+- **Original GVK:** the method used by Vurderingsstyrelsen.
+- **Simplified GVK:** a reduced version estimated here, using the functional
+  form of the Original GVK but only the data and property model available in
+  this study.
+- **Generalized GVK:** the extensions proposed in this paper (segmentation,
+  spatial and temporal corrections, development potential). These extensions
+  are not part of the official system.
+
+The property model is the municipality-type GAM from `paper1-gam/analysis.Rmd`
+(Paper 1). This notebook does not refit or modify it. It reads the four fitted
+cross-validation models from `output/paper1/saved_files/models_gam2.rds`, so
+`paper1-gam/analysis.Rmd` must have been run first. All outputs of this
+notebook are written to `output/paper2/saved_files_v2/`.
+
+The notebook is organized as follows:
+
+1. Setup
+2. Data
+3. Property model and standardized property values
+4. Data diagnostics
+5. Land valuation methods
+6. Validation schemes
+7. Experiment A: comparison of methods
+8. Experiment B: inside the GVK
+9. Experiment C: validation and sensitivity
+10. Experiment D: the valuation stock
+
+Sections 1 to 4 run by default. Sections 5 to 10 fit land models and are only
+evaluated when `run_models = TRUE`.
+
+
+```{r paths, include=FALSE}
+# Shared paths and loaders; all outputs of this notebook go to output/paper2/.
+# Paper 1's fitted models and folds are read from output/paper1/.
+source(here::here("R", "paths.R"))
+dir_paper1 <- paper_output_dir("paper1")
+knitr::opts_knit$set(root.dir = paper_output_dir("paper2"))
+```
+
+# 1. Setup
+
+```{r setup, message=FALSE, warning=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(purrr)
+library(stringr)
+library(ggplot2)
+library(patchwork)
+library(scales)
+library(mgcv)
+library(lubridate)
+library(future)
+library(future.apply)
+library(nabor)
+library(knitr)
+
+# ------------------------------------------------------------------------------
+# Global parameters shared with Paper 1 (must match paper1-gam/analysis.Rmd)
+# ------------------------------------------------------------------------------
+
+set.seed(123)
+N <- 4          # number of cross-validation folds
+k_spatial <- 1500  # spatial basis dimension of the property model
+k_other <- 10      # basis dimension of other smooths
+
+# ------------------------------------------------------------------------------
+# Paper 2 parameters
+# ------------------------------------------------------------------------------
+
+T_ref <- 2024   # valuation date of the stock (decimal year)
+
+# Main specification of the standardized property value EV_S.
+#   lot_size = "actual":    EV_S uses each lot's actual size (residual reading,
+#                           as in the Original GVK).
+#   lot_size = "reference": EV_S uses the reference lot of 800 m² (compression
+#                           reading). Run as an Experiment B variant.
+#   time = "sale":          EV_S is evaluated at each sale date, so the lot
+#                           market follows the property index.
+#   time = "T":             EV_S is evaluated at T_ref and the lot model gets
+#                           its own time smooth.
+spec_main <- list(house = "reference", lot_size = "actual", time = "sale")
+
+# Candidate spatial basis dimensions for lot models. The value is chosen by
+# cross-validation; 0 means no spatial smooth.
+k_lot_spatial_grid <- c(0, 25, 50, 100, 200, 400)
+
+# Basis dimension of the land-price surface in the builder's model
+k_builder_spatial <- 500
+
+# Lower price bound of the sample filter (DKK)
+price_floor <- 1e5
+
+# Spatial block size for spatial cross-validation (metres)
+block_size_m <- 20000
+
+# Cut-offs for temporal forward validation (decimal years)
+temporal_cutoffs <- c(2019, 2020, 2021, 2022, 2023)
+
+# Fractions of training lot sales used in the learning curve
+learning_fractions <- c(0.1, 0.25, 0.5, 0.75, 1)
+min_lots_per_segment <- 50  # floor on training lots per municipality type in the learning curve
+
+# Switches
+run_models      <- FALSE  # fit land models (Sections 5-10)
+run_temporal_cv <- FALSE  # refit the property model at each temporal cut-off (slow)
+use_cache       <- TRUE   # reuse cached results in saved_files_v2/cache
+
+# Optional input files. They are used only if they exist.
+file_lot_sales_prefilter <- file.path(dir_data, "lot_sales_prefilter.rds")  # lot sales before the price filter
+file_construction_cost   <- file.path(dir_data, "construction_cost.rds")    # DKK per m² by year (ladder step 0)
+
+plan(multisession, workers = N)
+options(future.globals.maxSize = 10 * 1024^3)
+
+dir_out <- "saved_files_v2"
+dir_cache <- file.path(dir_out, "cache")
+dir_fig <- file.path(dir_out, "figures")
+for (d in c(dir_out, dir_cache, dir_fig)) if (!dir.exists(d)) dir.create(d, recursive = TRUE)
+
+# ------------------------------------------------------------------------------
+# Small helpers
+# ------------------------------------------------------------------------------
+
+# Evaluate `expr` once and cache the result on disk under `key`.
+cached <- function(key, expr) {
+  path <- file.path(dir_cache, paste0(key, ".rds"))
+  if (use_cache && file.exists(path)) return(readRDS(path))
+  value <- force(expr)
+  saveRDS(value, path)
+  value
+}
+
+save_figure <- function(plot, name, width = 10, height = 7) {
+  ggsave(file.path(dir_fig, paste0(name, ".pdf")), plot, width = width, height = height)
+  invisible(plot)
+}
+
+save_table <- function(table, name) {
+  write.csv(table, file.path(dir_out, paste0(name, ".csv")), row.names = FALSE)
+  invisible(table)
+}
+
+geometric_mean <- function(x) exp(mean(log(x)))
+
+municipality_type_levels <- c("Capital", "Large city", "Commuter", "Provincial", "Rural")
+```
+
+
+# 2. Data
+
+## 2.1 Loading and preprocessing
+
+The data and preprocessing are identical to Section 2 of `paper1-gam/analysis.Rmd`, so
+that the property models and folds from Paper 1 apply unchanged. Two things
+are added before imputation: indicators for missing planning variables, and
+the share of missing values for the missingness diagnostics. After imputation,
+the floor area (lot size times maximum coverage) and the rest area (lot size
+minus floor area) are derived.
+
+```{r Load and preprocess}
+
+coordinate_grid <- load_coordinate_grid()
+dataset <- load_model_dataset()
+
+table(dataset$type)
+
+# ------------------------------------------------------------------------------
+# Reference and imputation values (identical to paper1-gam/analysis.Rmd)
+# ------------------------------------------------------------------------------
+
+variable_spec <- tribble(~variable, ~reference, ~imputation,
+                         "coordinate_east", 697000, NA,
+                         "coordinate_north", 6150000, NA,
+                         "sales_date_numeric", 2024, NA,
+                         "year_built", 1970, NA,
+                         "year_rebuilt", 1970, 1970,
+                         "living_space", 140, NA,
+                         "lot_size", 800, NA,
+                         "number_of_bathrooms", 1, NA,
+                         "coast_distance", 1500, 1500,
+                         "lake_distance",  500,  500,
+                         "stream_distance", 1000, 1000,
+                         "road_distance", 2000, 2000,
+                         "highway_distance", 2000, 2000,
+                         "train_station_distance", 2000, 2000,
+                         "railway_distance", 1000, 1000,
+                         "windturbine_distance", 3000, 3000,
+                         "ocean_view", 0, NA,
+                         "lake_view", 0, NA,
+                         "forest_size", 0, NA,
+                         "maximum_coverage_percentage", 30, 30,
+                         "subdivision_size", 700, 700)
+
+reference_values <- setNames(variable_spec$reference, variable_spec$variable)
+imputation_values <- setNames(variable_spec$imputation, variable_spec$variable)
+
+factor_references <- c(municipality_type = "Provincial",
+                       municipality = "Køge",
+                       house_type = "Detached",
+                       roof_type = "Fiber cement",
+                       wall_type = "Brick",
+                       heating_type = "District heating")
+
+for (v in names(factor_references)) {
+  dataset[[v]] <- relevel(factor(dataset[[v]]), ref = factor_references[[v]])
+}
+
+dataset <- dataset %>% mutate(sales_date = as.Date(sales_date),
+                              sales_date_numeric = decimal_date(sales_date))
+
+# ------------------------------------------------------------------------------
+# Missingness before imputation (new in Paper 2)
+# ------------------------------------------------------------------------------
+
+missingness_variables <- c("maximum_coverage_percentage", "subdivision_size",
+                           "year_built", "year_rebuilt", "living_space", "number_of_bathrooms",
+                           "coast_distance", "lake_distance", "stream_distance", "road_distance",
+                           "highway_distance", "train_station_distance", "railway_distance",
+                           "windturbine_distance", "ocean_view", "lake_view", "forest_size",
+                           "zone", "zoning_use_category")
+missingness_variables <- intersect(missingness_variables, names(dataset))
+
+missingness_raw <- dataset %>%
+                   select(type, municipality_type, all_of(missingness_variables)) %>%
+                   mutate(across(all_of(missingness_variables), is.na))
+
+dataset <- dataset %>% mutate(coverage_missing = as.integer(is.na(maximum_coverage_percentage)),
+                              subdivision_missing = as.integer(is.na(subdivision_size)))
+
+# ------------------------------------------------------------------------------
+# Imputation (identical to paper1-gam/analysis.Rmd)
+# ------------------------------------------------------------------------------
+
+dataset <- dataset %>% mutate(year_rebuilt = if_else(is.na(year_rebuilt) | year_rebuilt < reference_values[["year_rebuilt"]],
+                                                     reference_values[["year_rebuilt"]],
+                                                     year_rebuilt))
+
+variables_to_impute <- variable_spec %>%
+                       filter(!is.na(imputation), variable != "year_rebuilt") %>%
+                       pull(variable)
+
+for (v in variables_to_impute) {
+  dataset[[v]] <- replace_na(dataset[[v]], imputation_values[[v]])
+}
+
+dataset <- dataset %>% mutate(number_of_divisions = pmax(1, floor(lot_size / subdivision_size)))
+
+# ------------------------------------------------------------------------------
+# Development-potential variables (new in Paper 2)
+#
+# Floor area is the buildable area under the maximum coverage percentage, and
+# rest area is the remainder of the lot. At the reference lot (800 m², 30%)
+# they equal 240 m² and 560 m².
+# ------------------------------------------------------------------------------
+
+dataset <- dataset %>% mutate(floor_area = lot_size * maximum_coverage_percentage / 100,
+                              rest_area = lot_size - floor_area)
+
+reference_values[["floor_area"]] <- reference_values[["lot_size"]] * reference_values[["maximum_coverage_percentage"]] / 100
+reference_values[["rest_area"]] <- reference_values[["lot_size"]] - reference_values[["floor_area"]]
+
+# ------------------------------------------------------------------------------
+# Separate property sales, lot sales and valuation properties
+# ------------------------------------------------------------------------------
+
+sale_type_levels <- c("Lot sale", "Property sale")
+
+dataset_property_sales <- dataset %>%
+                          filter(type == "Property sale") %>%
+                          mutate(type = factor(type, levels = sale_type_levels),
+                                 type_ordered = ordered(type, levels = sale_type_levels))
+
+dataset_lot_sales <- dataset %>%
+                     filter(type == "Lot sale") %>%
+                     mutate(type = factor(type, levels = sale_type_levels),
+                            type_ordered = ordered(type, levels = sale_type_levels))
+
+dataset_properties <- dataset %>%
+                      filter(type == "Property") %>%
+                      mutate(sales_date_numeric = reference_values[["sales_date_numeric"]])
+
+stopifnot(!anyNA(dataset_property_sales %>% select(-any_of(c("zone", "zoning_use_category")))))
+stopifnot(T_ref == reference_values[["sales_date_numeric"]])
+```
+
+## 2.2 Cross-validation folds
+
+The folds are assigned exactly as in `paper1-gam/analysis.Rmd`. If Paper 1 saved its fold
+assignment, the two are compared.
+
+```{r Cross-validation folds}
+
+assign_cv_folds <- function(data, N, seed = 123) {
+  set.seed(seed)
+  data %>%
+    group_by(municipality) %>%
+    mutate(validation_set = sample(rep(seq_len(N), length.out = n()))) %>%
+    ungroup()
+}
+
+dataset_property_sales_cv <- assign_cv_folds(dataset_property_sales, N = N, seed = 123)
+dataset_lot_sales_cv <- assign_cv_folds(dataset_lot_sales, N = N, seed = 123)
+
+check_folds <- function(current, saved_file) {
+  if (!file.exists(saved_file)) {
+    message("No saved fold assignment found at ", saved_file, "; comparison skipped.")
+    return(invisible(NA))
+  }
+  saved <- readRDS(saved_file) %>% select(id, validation_set_saved = validation_set)
+  joined <- current %>% select(id, validation_set) %>% inner_join(saved, by = "id")
+  stopifnot(nrow(joined) == nrow(current))
+  stopifnot(all(joined$validation_set == joined$validation_set_saved))
+  message("Fold assignment matches ", saved_file)
+  invisible(TRUE)
+}
+
+check_folds(dataset_property_sales_cv, file.path(dir_paper1, "saved_files", "dataset_property_sales_cv.rds"))
+check_folds(dataset_lot_sales_cv, file.path(dir_paper1, "saved_files", "dataset_lot_sales_cv.rds"))
+
+table(dataset_lot_sales_cv$validation_set, dataset_lot_sales_cv$municipality_type)
+```
+
+
+# 3. Property model and standardized property values
+
+## 3.1 Loading the property model
+
+```{r Load property model}
+
+models_gam2 <- readRDS(file.path(dir_paper1, "saved_files", "models_gam2.rds"))
+stopifnot(identical(names(models_gam2), paste0("Model", seq_len(N))))
+
+# Force factor levels in `newdata` to match those stored in a fitted model.
+align_factor_levels <- function(newdata, model) {
+  if (is.null(model$xlevels)) return(newdata)
+  for (v in intersect(names(model$xlevels), names(newdata))) {
+    unknown <- setdiff(unique(as.character(newdata[[v]][!is.na(newdata[[v]])])), model$xlevels[[v]])
+    if (length(unknown) > 0) {
+      warning(sprintf("Variable '%s' has levels not seen in fitting: %s", v, paste(unknown, collapse = ", ")))
+    }
+    newdata[[v]] <- factor(as.character(newdata[[v]]), levels = model$xlevels[[v]])
+  }
+  newdata
+}
+
+predict_model <- function(model, newdata, type = "response", ...) {
+  as.numeric(predict(model, newdata = align_factor_levels(newdata, model), type = type, ...))
+}
+```
+
+## 3.2 Standard houses and the standardization function
+
+A standard house is a set of building characteristics. The reference house is
+Paper 1's reference property: a detached house built in 1970, not rebuilt,
+with 140 m² of living space, one bathroom, a fiber-cement roof, brick walls
+and district heating. The alternative houses are used only in the
+standard-house sensitivity analysis.
+
+`standardize()` replaces the building characteristics of any dataset with
+those of a standard house. It optionally sets lot size to the reference lot
+and the date to `T_ref`. It returns a copy that is used only for prediction;
+the lot variables of the original data are never overwritten.
+
+Of the lot variables, only lot size enters the property model, so maximum
+coverage and subdivision size do not affect EV_S.
+
+```{r Standardization}
+
+standard_houses <- list(
+  reference = list(year_built = 1970, year_rebuilt = 1970, living_space = 140, number_of_bathrooms = 1,
+                   house_type = "Detached", roof_type = "Fiber cement", wall_type = "Brick",
+                   heating_type = "District heating"),
+  new_build = list(year_built = 2020, year_rebuilt = 2020, living_space = 140, number_of_bathrooms = 1,
+                   house_type = "Detached", roof_type = "Fiber cement", wall_type = "Brick",
+                   heating_type = "District heating"),
+  small = list(year_built = 1970, year_rebuilt = 1970, living_space = 100, number_of_bathrooms = 1,
+               house_type = "Detached", roof_type = "Fiber cement", wall_type = "Brick",
+               heating_type = "District heating"),
+  large = list(year_built = 1970, year_rebuilt = 1970, living_space = 200, number_of_bathrooms = 2,
+               house_type = "Detached", roof_type = "Fiber cement", wall_type = "Brick",
+               heating_type = "District heating")
+)
+
+# The standard houses must lie inside the support of the property sales.
+for (h in names(standard_houses)) {
+  for (v in c("year_built", "living_space", "number_of_bathrooms")) {
+    r <- range(dataset_property_sales[[v]])
+    if (standard_houses[[h]][[v]] < r[1] || standard_houses[[h]][[v]] > r[2]) {
+      warning(sprintf("Standard house '%s': %s = %s is outside the data range [%s, %s].",
+                      h, v, standard_houses[[h]][[v]], r[1], r[2]))
+    }
+  }
+}
+
+standardize <- function(data,
+                        house = "reference",
+                        lot_size = c("actual", "reference"),
+                        time = c("sale", "T"),
+                        time_cap = Inf) {
+
+  lot_size <- match.arg(lot_size)
+  time <- match.arg(time)
+  characteristics <- standard_houses[[house]]
+  stopifnot(!is.null(characteristics))
+
+  out <- data
+  for (v in names(characteristics)) {
+    if (v %in% names(factor_references)) {
+      out[[v]] <- factor(characteristics[[v]], levels = levels(dataset[[v]]))
+    } else {
+      out[[v]] <- characteristics[[v]]
+    }
+  }
+
+  if (lot_size == "reference") out$lot_size <- reference_values[["lot_size"]]
+  if (time == "T") out$sales_date_numeric <- T_ref
+
+  # Temporal validation: the property model cannot be evaluated beyond its
+  # training period, so dates are capped at the cut-off.
+  out$sales_date_numeric <- pmin(out$sales_date_numeric, time_cap)
+
+  out
+}
+
+# Standardized property value EV_S for one property model and one specification.
+standard_property_value <- function(data, model, spec, time_cap = Inf) {
+  predict_model(model, standardize(data, spec$house, spec$lot_size, spec$time, time_cap))
+}
+
+# Actual property value EV for one property model (dates capped as above).
+property_value <- function(data, model, time_cap = Inf) {
+  data$sales_date_numeric <- pmin(data$sales_date_numeric, time_cap)
+  predict_model(model, data)
+}
+
+spec_label <- function(spec) paste(spec$house, spec$lot_size, spec$time, sep = "_")
+```
+
+## 3.3 Checks
+
+At the reference house, reference lot and `T_ref`, the reference property of
+Paper 1 should be valued at p0(T), about DKK 2.74 to 2.92 million across the
+folds. Within a municipality type, changing the standard house should rescale
+EV_S by a common factor; this is the separability that the invariance
+proposition relies on.
+
+```{r Standardization checks}
+
+reference_property <- as_tibble(as.list(reference_values[c("coordinate_east", "coordinate_north", "sales_date_numeric",
+                                                           "year_built", "year_rebuilt", "living_space", "lot_size",
+                                                           "number_of_bathrooms", "coast_distance", "lake_distance",
+                                                           "stream_distance", "road_distance", "highway_distance",
+                                                           "train_station_distance", "railway_distance",
+                                                           "windturbine_distance", "ocean_view", "lake_view",
+                                                           "forest_size")]))
+for (v in names(factor_references)) {
+  reference_property[[v]] <- factor(factor_references[[v]], levels = levels(dataset[[v]]))
+}
+
+p0 <- sapply(models_gam2, function(m) predict_model(m, reference_property))
+p0
+stopifnot(all(abs(p0 - sapply(models_gam2, function(m)
+  standard_property_value(reference_property, m, list(house = "reference", lot_size = "reference", time = "T")))) < 1e-6 * p0))
+
+# Rescaling check: the ratio EV_S(house) / EV_S(reference) should be constant
+# within each municipality type.
+rescaling_check <- map_dfr(setdiff(names(standard_houses), "reference"), function(h) {
+  sample_rows <- dataset_properties %>% group_by(municipality_type) %>% slice_sample(n = 200) %>% ungroup()
+  ev_ref <- standard_property_value(sample_rows, models_gam2$Model1, list(house = "reference", lot_size = "actual", time = "T"))
+  ev_h <- standard_property_value(sample_rows, models_gam2$Model1, list(house = h, lot_size = "actual", time = "T"))
+  tibble(house = h, municipality_type = sample_rows$municipality_type, ratio = ev_h / ev_ref)
+}) %>%
+  group_by(house, municipality_type) %>%
+  summarise(ratio_mean = mean(ratio), ratio_sd = sd(ratio), .groups = "drop")
+
+rescaling_check
+save_table(rescaling_check, "check_rescaling_by_house")
+```
+
+## 3.4 Standardized property values for lots, property sales and the stock
+
+EV_S is computed with each of the four property models, for the main
+specification and for the variants used in the diagnostics. The column name
+`ev_s__<house>_<lot size>_<time>__Model<i>` identifies the variant.
+
+```{r Standardized values}
+
+ev_column <- function(spec, i) paste0("ev_s__", spec_label(spec), "__Model", i)
+
+add_standard_values <- function(data, spec, models = models_gam2) {
+  for (i in seq_along(models)) {
+    data[[ev_column(spec, i)]] <- standard_property_value(data, models[[i]], spec)
+  }
+  data
+}
+
+spec_diagnostic_variants <- list(
+  spec_main,
+  list(house = "reference", lot_size = "actual",    time = "T"),
+  list(house = "reference", lot_size = "reference", time = "T")
+)
+
+ev_lots <- cached("ev_lots", {
+  out <- dataset_lot_sales_cv
+  for (s in spec_diagnostic_variants) out <- add_standard_values(out, s)
+  out %>% select(id, starts_with("ev_s__"))
+})
+
+ev_stock <- cached("ev_stock", {
+  out <- dataset_properties
+  # For the stock the sale date equals T_ref, so "sale" and "T" coincide.
+  for (s in spec_diagnostic_variants[-1]) out <- add_standard_values(out, s)
+  for (i in seq_len(N)) out[[paste0("ev__Model", i)]] <- property_value(out, models_gam2[[i]])
+  out %>% select(id, starts_with("ev_s__"), starts_with("ev__"))
+})
+
+ev_property_sales <- cached("ev_property_sales", {
+  out <- add_standard_values(dataset_property_sales_cv, list(house = "reference", lot_size = "actual", time = "T"))
+  out %>% select(id, starts_with("ev_s__"))
+})
+
+# Ensemble (geometric mean over the four property models)
+ensemble_ev <- function(data, spec) {
+  cols <- vapply(seq_len(N), function(i) ev_column(spec, i), character(1))
+  exp(rowMeans(log(as.matrix(data[, cols]))))
+}
+```
+
+
+# 4. Data diagnostics
+
+The diagnostics come before any land model. They describe where lot sales
+are scarce, whether the lots sold cover the range of locations in the stock,
+and how complete the planning variables are.
+
+## 4.1 Samples
+
+```{r Sample sizes}
+
+sample_sizes <- tibble(sample = c("Property sales", "Lot sales", "Valuation properties"),
+                       n = c(nrow(dataset_property_sales), nrow(dataset_lot_sales), nrow(dataset_properties)))
+sample_sizes
+save_table(sample_sizes, "diag_sample_sizes")
+
+all_samples <- bind_rows(`Lot sales` = dataset_lot_sales %>% mutate(type = as.character(type)),
+                         `Property sales` = dataset_property_sales %>% mutate(type = as.character(type)),
+                         `Stock` = dataset_properties %>% mutate(type = as.character(type)),
+                         .id = "sample") %>%
+               mutate(sample = factor(sample, levels = c("Lot sales", "Property sales", "Stock")),
+                      municipality_type = factor(as.character(municipality_type), levels = municipality_type_levels))
+
+sample_colours <- c(`Lot sales` = "#D55E00", `Property sales` = "#0072B2", `Stock` = "grey40")
+```
+
+## 4.2 Lot-sale scarcity
+
+Scarcity is measured relative to the stock: the share of lot sales in a group
+divided by the group's share of the stock, and the number of lot sales per
+1,000 valuation properties.
+
+```{r Scarcity tables}
+
+scarcity_table <- function(group_var) {
+  all_samples %>%
+    count(sample, group = .data[[group_var]]) %>%
+    group_by(sample) %>%
+    mutate(share = n / sum(n)) %>%
+    ungroup() %>%
+    pivot_wider(names_from = sample, values_from = c(n, share), values_fill = 0) %>%
+    mutate(lots_per_1000_stock = 1000 * `n_Lot sales` / n_Stock,
+           sales_per_1000_stock = 1000 * `n_Property sales` / n_Stock,
+           scarcity_ratio = `share_Lot sales` / share_Stock) %>%
+    arrange(scarcity_ratio) %>%
+    rename(!!group_var := group)
+}
+
+scarcity_municipality_type <- scarcity_table("municipality_type")
+scarcity_region <- if ("region" %in% names(dataset)) scarcity_table("region") else NULL
+scarcity_province <- if ("province" %in% names(dataset)) scarcity_table("province") else NULL
+
+scarcity_municipality_type
+scarcity_region
+scarcity_province
+
+save_table(scarcity_municipality_type, "diag_scarcity_municipality_type")
+if (!is.null(scarcity_region)) save_table(scarcity_region, "diag_scarcity_region")
+if (!is.null(scarcity_province)) save_table(scarcity_province, "diag_scarcity_province")
+
+plot_scarcity <- all_samples %>%
+                 count(sample, municipality_type) %>%
+                 group_by(sample) %>%
+                 mutate(share = n / sum(n)) %>%
+                 ggplot(aes(municipality_type, share, fill = sample)) +
+                 geom_col(position = position_dodge(width = 0.8), width = 0.75) +
+                 scale_fill_manual(values = sample_colours, name = NULL) +
+                 scale_y_continuous(labels = percent) +
+                 labs(x = "Municipality type", y = "Share of sample") +
+                 theme_minimal() +
+                 theme(legend.position = "top")
+
+save_figure(plot_scarcity, "diag_scarcity_municipality_type", width = 8, height = 5)
+plot_scarcity
+```
+
+### Distance to the nearest sale
+
+For every valuation property, the distances to the nearest lot sale and to the
+nearest property sale are computed, together with the distance to the 10th
+nearest lot sale as a measure of local support.
+
+```{r Nearest sales}
+
+coords <- function(data) as.matrix(data[, c("coordinate_east", "coordinate_north")])
+
+nearest_lot <- knn(coords(dataset_lot_sales), coords(dataset_properties), k = 10)
+nearest_sale <- knn(coords(dataset_property_sales), coords(dataset_properties), k = 1)
+
+stock_distances <- dataset_properties %>%
+                   transmute(id, coordinate_east, coordinate_north,
+                             municipality_type = factor(as.character(municipality_type), levels = municipality_type_levels),
+                             distance_lot_1 = nearest_lot$nn.dists[, 1],
+                             distance_lot_10 = nearest_lot$nn.dists[, 10],
+                             distance_sale_1 = nearest_sale$nn.dists[, 1])
+
+summarise_distances <- function(data) {
+  data %>% summarise(n = n(),
+                     median_lot_1_km = median(distance_lot_1) / 1000,
+                     p90_lot_1_km = quantile(distance_lot_1, 0.9) / 1000,
+                     share_lot_1_over_5km = mean(distance_lot_1 > 5000),
+                     median_lot_10_km = median(distance_lot_10) / 1000,
+                     median_sale_1_km = median(distance_sale_1) / 1000,
+                     p90_sale_1_km = quantile(distance_sale_1, 0.9) / 1000)
+}
+
+distance_table <- bind_rows(stock_distances %>% summarise_distances() %>% mutate(municipality_type = "All"),
+                            stock_distances %>% group_by(municipality_type) %>% summarise_distances() %>%
+                              mutate(municipality_type = as.character(municipality_type))) %>%
+                  relocate(municipality_type)
+
+distance_table
+save_table(distance_table, "diag_distance_to_nearest_sale")
+
+plot_distance_ecdf <- stock_distances %>%
+                      select(municipality_type, `Nearest lot sale` = distance_lot_1,
+                             `10th nearest lot sale` = distance_lot_10, `Nearest property sale` = distance_sale_1) %>%
+                      pivot_longer(-municipality_type, names_to = "measure", values_to = "distance") %>%
+                      ggplot(aes(distance / 1000, colour = municipality_type)) +
+                      stat_ecdf() +
+                      facet_wrap(~measure) +
+                      scale_x_log10() +
+                      labs(x = "Distance from valuation property [km, log scale]", y = "Cumulative share of stock",
+                           colour = "Municipality type") +
+                      theme_minimal() +
+                      theme(legend.position = "top")
+
+save_figure(plot_distance_ecdf, "diag_distance_ecdf", width = 11, height = 5)
+plot_distance_ecdf
+```
+
+### Maps
+
+```{r Scarcity maps, fig.width=14, fig.height=7}
+
+coastline <- geom_contour(data = coordinate_grid,
+                          aes(x = coordinate_east, y = coordinate_north, z = as.numeric(!ocean)),
+                          colour = "black", linewidth = 0.3, breaks = 0.5)
+
+map_theme <- list(coord_fixed(), theme_void(), theme(legend.position = c(0.85, 0.8)))
+
+map_cell <- 10000  # cell size for aggregated maps (metres)
+
+stock_cells <- dataset_properties %>%
+               mutate(cell_east = map_cell * (floor(coordinate_east / map_cell) + 0.5),
+                      cell_north = map_cell * (floor(coordinate_north / map_cell) + 0.5)) %>%
+               count(cell_east, cell_north, name = "n_stock")
+
+lot_cells <- dataset_lot_sales %>%
+             mutate(cell_east = map_cell * (floor(coordinate_east / map_cell) + 0.5),
+                    cell_north = map_cell * (floor(coordinate_north / map_cell) + 0.5)) %>%
+             count(cell_east, cell_north, name = "n_lots")
+
+cells <- stock_cells %>%
+         left_join(lot_cells, by = c("cell_east", "cell_north")) %>%
+         mutate(n_lots = replace_na(n_lots, 0L),
+                lots_per_1000_stock = 1000 * n_lots / n_stock)
+
+plot_map_lots <- ggplot() +
+                 geom_tile(data = cells, aes(cell_east, cell_north, fill = lots_per_1000_stock + 0.1)) +
+                 coastline +
+                 scale_fill_viridis_c(trans = "log10", name = "Lot sales per\n1,000 stock", labels = label_number(accuracy = 0.1)) +
+                 map_theme
+
+plot_map_distance <- stock_distances %>%
+                     mutate(cell_east = 5000 * (floor(coordinate_east / 5000) + 0.5),
+                            cell_north = 5000 * (floor(coordinate_north / 5000) + 0.5)) %>%
+                     group_by(cell_east, cell_north) %>%
+                     summarise(distance = median(distance_lot_1) / 1000, .groups = "drop") %>%
+                     ggplot() +
+                     geom_tile(aes(cell_east, cell_north, fill = distance)) +
+                     coastline +
+                     scale_fill_viridis_c(trans = "log10", option = "magma", direction = -1,
+                                          name = "Median distance to\nnearest lot sale [km]") +
+                     map_theme
+
+plot_maps_scarcity <- plot_map_lots + plot_map_distance
+save_figure(plot_maps_scarcity, "diag_maps_scarcity", width = 14, height = 7)
+plot_maps_scarcity
+```
+
+### Lot sales over time
+
+```{r Lot sales over time}
+
+sales_by_year <- all_samples %>%
+                 filter(sample != "Stock") %>%
+                 mutate(year = floor(sales_date_numeric)) %>%
+                 count(sample, municipality_type, year) %>%
+                 group_by(sample, municipality_type) %>%
+                 mutate(share_of_type = n / sum(n)) %>%
+                 ungroup()
+
+save_table(sales_by_year, "diag_sales_by_year")
+
+plot_sales_by_year <- ggplot(sales_by_year, aes(year, share_of_type, colour = sample)) +
+                      geom_line() +
+                      geom_point(size = 1) +
+                      facet_wrap(~municipality_type, nrow = 1) +
+                      scale_colour_manual(values = sample_colours[1:2], name = NULL) +
+                      scale_y_continuous(labels = percent) +
+                      labs(x = "Year of sale", y = "Share of the sample's sales in the municipality type") +
+                      theme_minimal() +
+                      theme(legend.position = "top")
+
+save_figure(plot_sales_by_year, "diag_sales_by_year", width = 12, height = 4)
+plot_sales_by_year
+```
+
+## 4.3 Support mismatch
+
+The GVK transfers location information from property sales to lots through
+EV_S. It can only be calibrated on the range of EV_S where lots are sold. This
+section compares the EV_S distribution of the lots sold with that of the
+stock, pooled and within municipality types. EV_S is evaluated at `T_ref` for
+both samples, so that differences are not driven by the timing of sales.
+
+```{r Support mismatch}
+
+spec_support <- list(house = "reference", lot_size = "actual", time = "T")
+spec_support_reference_lot <- list(house = "reference", lot_size = "reference", time = "T")
+
+support_data <- bind_rows(
+  dataset_lot_sales_cv %>% select(id, municipality_type) %>% left_join(ev_lots, by = "id") %>% mutate(sample = "Lot sales"),
+  dataset_properties %>% select(id, municipality_type) %>% left_join(ev_stock, by = "id") %>% mutate(sample = "Stock")
+) %>%
+  mutate(ev_s = ensemble_ev(pick(everything()), spec_support),
+         ev_s_reference_lot = ensemble_ev(pick(everything()), spec_support_reference_lot),
+         sample = factor(sample, levels = c("Lot sales", "Stock")),
+         municipality_type = factor(as.character(municipality_type), levels = municipality_type_levels)) %>%
+  select(id, sample, municipality_type, ev_s, ev_s_reference_lot)
+
+# Quantiles by sample and municipality type
+support_quantiles <- support_data %>%
+                     group_by(municipality_type, sample) %>%
+                     summarise(n = n(),
+                               p01 = quantile(ev_s, 0.01), p10 = quantile(ev_s, 0.10),
+                               p50 = quantile(ev_s, 0.50), p90 = quantile(ev_s, 0.90),
+                               p99 = quantile(ev_s, 0.99), max = max(ev_s), .groups = "drop")
+support_quantiles
+save_table(support_quantiles, "diag_support_quantiles")
+
+# Local support: for each stock property, the number of lot sales whose EV_S is
+# within +/- 5% of its own, pooled and within its municipality type.
+count_within <- function(x, reference_sorted, width = 0.05) {
+  findInterval(log(x) + width, log(reference_sorted)) - findInterval(log(x) - width, log(reference_sorted), left.open = TRUE)
+}
+
+lots_ev <- support_data %>% filter(sample == "Lot sales")
+stock_ev <- support_data %>% filter(sample == "Stock")
+
+stock_support <- stock_ev %>%
+                 mutate(n_lots_pooled = count_within(ev_s, sort(lots_ev$ev_s))) %>%
+                 group_by(municipality_type) %>%
+                 mutate(n_lots_segment = count_within(ev_s, sort(lots_ev$ev_s[lots_ev$municipality_type == first(municipality_type)])),
+                        above_lot_p99_segment = ev_s > quantile(lots_ev$ev_s[lots_ev$municipality_type == first(municipality_type)], 0.99),
+                        above_lot_max_pooled = ev_s > max(lots_ev$ev_s)) %>%
+                 ungroup()
+
+support_summary <- bind_rows(
+  stock_support %>% mutate(municipality_type = "All"),
+  stock_support %>% mutate(municipality_type = as.character(municipality_type))
+) %>%
+  group_by(municipality_type) %>%
+  summarise(n_stock = n(),
+            share_fewer_than_20_lots_pooled = mean(n_lots_pooled < 20),
+            share_fewer_than_20_lots_segment = mean(n_lots_segment < 20),
+            share_above_lot_p99_segment = mean(above_lot_p99_segment),
+            share_above_lot_max_pooled = mean(above_lot_max_pooled),
+            .groups = "drop")
+
+support_summary
+save_table(support_summary, "diag_support_summary")
+
+plot_support_density <- support_data %>%
+                        ggplot(aes(ev_s / 1e6, fill = sample, colour = sample)) +
+                        geom_density(alpha = 0.3, adjust = 1.2) +
+                        facet_wrap(~municipality_type, nrow = 1, scales = "free_y") +
+                        scale_x_log10() +
+                        scale_fill_manual(values = sample_colours[c(1, 3)], name = NULL) +
+                        scale_colour_manual(values = sample_colours[c(1, 3)], name = NULL) +
+                        labs(x = expression(EV[S]~"[million DKK, log scale]"), y = "Density") +
+                        theme_minimal() +
+                        theme(legend.position = "top")
+
+save_figure(plot_support_density, "diag_support_density", width = 12, height = 4)
+plot_support_density
+
+plot_support_map <- stock_support %>%
+                    left_join(dataset_properties %>% select(id, coordinate_east, coordinate_north), by = "id") %>%
+                    mutate(cell_east = 5000 * (floor(coordinate_east / 5000) + 0.5),
+                           cell_north = 5000 * (floor(coordinate_north / 5000) + 0.5)) %>%
+                    group_by(cell_east, cell_north) %>%
+                    summarise(share_unsupported = mean(n_lots_segment < 20), .groups = "drop") %>%
+                    ggplot() +
+                    geom_tile(aes(cell_east, cell_north, fill = share_unsupported)) +
+                    coastline +
+                    scale_fill_viridis_c(option = "inferno", labels = percent,
+                                         name = "Share of stock with fewer\nthan 20 lot sales at\nsimilar EV_S (segment)") +
+                    map_theme
+
+save_figure(plot_support_map, "diag_support_map", width = 7, height = 7)
+plot_support_map
+
+# How much of EV_S is lot size? Ratio of EV_S at actual lot size to EV_S at the
+# reference lot, for lots sold and for the stock.
+lot_size_share <- support_data %>%
+                  mutate(lot_size_factor = ev_s / ev_s_reference_lot) %>%
+                  group_by(sample, municipality_type) %>%
+                  summarise(p10 = quantile(lot_size_factor, 0.1), p50 = median(lot_size_factor),
+                            p90 = quantile(lot_size_factor, 0.9), .groups = "drop")
+lot_size_share
+save_table(lot_size_share, "diag_lot_size_factor_in_ev_s")
+```
+
+## 4.4 Lots sold compared with the stock
+
+```{r Lot characteristics}
+
+lot_variables <- c("lot_size", "maximum_coverage_percentage", "subdivision_size", "floor_area", "rest_area")
+
+lot_characteristics <- all_samples %>%
+                       select(sample, municipality_type, all_of(lot_variables)) %>%
+                       pivot_longer(all_of(lot_variables), names_to = "variable") %>%
+                       group_by(sample, variable) %>%
+                       summarise(p10 = quantile(value, 0.1), median = median(value),
+                                 p90 = quantile(value, 0.9), mean = mean(value), .groups = "drop")
+
+lot_characteristics
+save_table(lot_characteristics, "diag_lot_characteristics")
+
+categorical_planning <- intersect(c("zone", "zoning_use_category"), names(dataset))
+planning_categories <- map_dfr(categorical_planning, function(v) {
+  all_samples %>%
+    count(sample, level = as.character(.data[[v]])) %>%
+    group_by(sample) %>%
+    mutate(share = n / sum(n)) %>%
+    ungroup() %>%
+    mutate(variable = v)
+})
+planning_categories
+save_table(planning_categories, "diag_planning_categories")
+
+plot_lot_size <- all_samples %>%
+                 ggplot(aes(lot_size, colour = sample)) +
+                 geom_density(adjust = 1.5) +
+                 facet_wrap(~municipality_type, nrow = 1, scales = "free_y") +
+                 scale_colour_manual(values = sample_colours, name = NULL) +
+                 labs(x = "Lot size [m²]", y = "Density") +
+                 theme_minimal() +
+                 theme(legend.position = "top")
+
+save_figure(plot_lot_size, "diag_lot_size", width = 12, height = 4)
+plot_lot_size
+
+lot_price_per_m2 <- dataset_lot_sales %>%
+                    mutate(municipality_type = factor(as.character(municipality_type), levels = municipality_type_levels),
+                           price_per_m2 = sales_price / lot_size) %>%
+                    group_by(municipality_type) %>%
+                    summarise(n = n(), p10 = quantile(price_per_m2, 0.1), median = median(price_per_m2),
+                              p90 = quantile(price_per_m2, 0.9), .groups = "drop")
+lot_price_per_m2
+save_table(lot_price_per_m2, "diag_lot_price_per_m2")
+```
+
+## 4.5 Missingness of planning variables
+
+Shares of missing values before imputation. For the distance variables, a
+missing value means that no feature was found within the search radius, so
+these are censored rather than missing. Building variables are expected to be
+missing for lot sales.
+
+```{r Missingness}
+
+missingness_table <- missingness_raw %>%
+                     mutate(type = as.character(type)) %>%
+                     group_by(type) %>%
+                     summarise(across(all_of(missingness_variables), mean), n = n(), .groups = "drop") %>%
+                     pivot_longer(all_of(missingness_variables), names_to = "variable", values_to = "share_missing") %>%
+                     pivot_wider(names_from = type, values_from = c(share_missing, n))
+
+missingness_table
+save_table(missingness_table, "diag_missingness")
+
+planning_missing_by_segment <- missingness_raw %>%
+                               mutate(type = as.character(type),
+                                      municipality_type = factor(as.character(municipality_type), levels = municipality_type_levels)) %>%
+                               group_by(type, municipality_type) %>%
+                               summarise(coverage_missing = mean(maximum_coverage_percentage),
+                                         subdivision_missing = mean(subdivision_size),
+                                         n = n(), .groups = "drop")
+planning_missing_by_segment
+save_table(planning_missing_by_segment, "diag_planning_missing_by_segment")
+
+# Imputed subdivision size creates artificial subdivision counts: a lot of at
+# least 1,400 m² with a missing subdivision size gets two or more divisions.
+artificial_divisions <- dataset %>%
+                        group_by(type) %>%
+                        summarise(share_divisions_ge2 = mean(number_of_divisions >= 2),
+                                  share_divisions_ge2_imputed = mean(number_of_divisions >= 2 & subdivision_missing == 1),
+                                  .groups = "drop")
+artificial_divisions
+save_table(artificial_divisions, "diag_artificial_divisions")
+```
+
+## 4.6 The lower price bound
+
+The sample excludes sales below DKK 100,000. If cheap lots are common, the
+bound truncates the lot sample at the low end, mostly in rural areas. Without
+the unfiltered data, the mass just above the bound indicates whether
+truncation is likely. If the unfiltered lot sales are available, the number of
+sales removed is reported as well.
+
+```{r Price floor}
+
+price_floor_table <- dataset_lot_sales %>%
+                     mutate(municipality_type = factor(as.character(municipality_type), levels = municipality_type_levels)) %>%
+                     group_by(municipality_type) %>%
+                     summarise(n = n(),
+                               share_below_150k = mean(sales_price < 1.5e5),
+                               share_below_200k = mean(sales_price < 2e5),
+                               p05 = quantile(sales_price, 0.05),
+                               .groups = "drop")
+price_floor_table
+save_table(price_floor_table, "diag_price_floor")
+
+plot_price_floor <- dataset_lot_sales %>%
+                    mutate(municipality_type = factor(as.character(municipality_type), levels = municipality_type_levels)) %>%
+                    ggplot(aes(sales_price)) +
+                    geom_histogram(bins = 60, fill = sample_colours[["Lot sales"]]) +
+                    geom_vline(xintercept = price_floor, linetype = "dashed") +
+                    facet_wrap(~municipality_type, nrow = 1, scales = "free_y") +
+                    scale_x_log10(labels = label_number(scale = 1e-6, suffix = "M")) +
+                    labs(x = "Lot price [DKK, log scale]", y = "Count") +
+                    theme_minimal()
+
+save_figure(plot_price_floor, "diag_price_floor", width = 12, height = 4)
+plot_price_floor
+
+if (file.exists(file_lot_sales_prefilter)) {
+  lot_sales_prefilter <- readRDS(file_lot_sales_prefilter)
+  removed_by_floor <- lot_sales_prefilter %>%
+                      group_by(municipality_type) %>%
+                      summarise(n_prefilter = n(), n_below_floor = sum(sales_price < price_floor),
+                                share_below_floor = mean(sales_price < price_floor), .groups = "drop")
+  print(removed_by_floor)
+  save_table(removed_by_floor, "diag_removed_by_price_floor")
+} else {
+  message("Unfiltered lot sales not found (", file_lot_sales_prefilter, "); the count of removed sales is skipped.")
+}
+```
+
+
+# 5. Land valuation methods
+
+Every method is a list with a name, a flag for whether it needs property
+sales, a `fit()` function and a `predict()` function. `fit()` receives the
+training lot sales (and, if needed, the training property sales) with the
+columns `ev_s` and `log_ev_s` already added for the relevant property model;
+`predict()` returns land values on the price scale for any dataset with the
+same columns. All methods therefore go through the same validation, metric
+and stock code.
+
+```{r Method infrastructure, eval=run_models}
+
+# ------------------------------------------------------------------------------
+# Preparing data for one property model
+# ------------------------------------------------------------------------------
+
+# Adds EV_S (and optionally the building offset) for one property model.
+# `time_cap` is used in temporal validation.
+prepare_lot_data <- function(data, property_model, spec, time_cap = Inf) {
+  data$ev_s <- standard_property_value(data, property_model, spec, time_cap)
+  data$log_ev_s <- log(data$ev_s)
+  data$coverage_missing_f <- factor(data$coverage_missing, levels = c(0, 1))
+  data$subdivision_missing_f <- factor(data$subdivision_missing, levels = c(0, 1))
+  data
+}
+
+# Property sales enter the combined and builder's models. The building offset
+# is the log ratio of the actual property value to the value of the same
+# property with the standard house (same lot and date). It removes the
+# building from the price of a property sale. It is zero for lots and the stock.
+prepare_property_data <- function(data, property_model, spec, time_cap = Inf) {
+  spec_offset <- list(house = spec$house, lot_size = "actual", time = "sale")
+  ev <- property_value(data, property_model, time_cap)
+  ev_s_same_lot <- standard_property_value(data, property_model, spec_offset, time_cap)
+  data <- prepare_lot_data(data, property_model, spec, time_cap)
+  data$building_offset <- log(ev) - log(ev_s_same_lot)
+  data
+}
+
+# ------------------------------------------------------------------------------
+# Model fitting helper (consistent with Paper 1: bam, fREML, one chunk)
+# ------------------------------------------------------------------------------
+
+fit_bam <- function(formula, data, family = tw(link = "log")) {
+  bam(formula = formula, data = data, family = family, method = "fREML", chunk.size = nrow(data))
+}
+
+# ------------------------------------------------------------------------------
+# Formula components shared by lot models
+# ------------------------------------------------------------------------------
+
+term_spatial <- function(k) {
+  if (k == 0) return(NULL)
+  sprintf("s(coordinate_east, coordinate_north, k = %d)", k)
+}
+
+term_time <- function() sprintf("s(sales_date_numeric, k = %d, pc = %s)", k_other, T_ref)
+
+# Development potential
+#   "floor_rest":         floor and rest area (form of the Original GVK)
+#   "lot_size":           lot size only
+#   "coverage_divisions": coverage and number of divisions (Paper II draft form)
+#   "none":               no lot terms
+terms_lot <- function(type = c("floor_rest", "lot_size", "coverage_divisions", "none"), k = 6, missing_indicators = TRUE) {
+  type <- match.arg(type)
+  terms <- switch(type,
+    floor_rest = c(sprintf("s(floor_area, k = %d, pc = %s)", k, reference_values[["floor_area"]]),
+                   sprintf("s(rest_area, k = %d, pc = %s)", k, reference_values[["rest_area"]])),
+    lot_size = sprintf("s(lot_size, k = %d, pc = %s)", k, reference_values[["lot_size"]]),
+    coverage_divisions = c(sprintf("s(lot_size, k = %d, pc = %s)", k, reference_values[["lot_size"]]),
+                           sprintf("s(maximum_coverage_percentage, k = 3, pc = %s)", reference_values[["maximum_coverage_percentage"]]),
+                           "s(number_of_divisions, k = 3, pc = 1)"),
+    none = NULL)
+  if (missing_indicators && type %in% c("floor_rest", "coverage_divisions")) terms <- c(terms, "coverage_missing_f")
+  if (missing_indicators && type == "coverage_divisions") terms <- c(terms, "subdivision_missing_f")
+  terms
+}
+
+# The basis dimension of each amenity smooth is capped by the number of
+# distinct values in the training data, which matters for small subsamples
+# (learning curve) and for variables that are mostly zero (views).
+terms_amenities <- function(data) {
+  vars <- c("coast_distance", "lake_distance", "stream_distance", "road_distance", "highway_distance",
+            "train_station_distance", "railway_distance", "windturbine_distance",
+            "ocean_view", "lake_view", "forest_size")
+  k <- pmin(k_other, sapply(vars, function(v) n_distinct(data[[v]])) - 1)
+  terms <- sprintf("s(%s, k = %d, pc = %s)", vars, k, reference_values[vars])
+  terms[k >= 3]
+}
+
+build_formula <- function(response, terms) {
+  terms <- unlist(terms)
+  if (length(terms) == 0) terms <- "1"
+  as.formula(paste(response, "~", paste(terms, collapse = " + ")))
+}
+
+# ------------------------------------------------------------------------------
+# Method constructors
+# ------------------------------------------------------------------------------
+
+# A1: Vacant-land model, estimated on lot sales only.
+make_vacant_land_method <- function(k_spatial_lot, lot_terms = "floor_rest", name = "A1 Vacant land") {
+  make_formula <- function(lots) build_formula("sales_price", list(term_spatial(k_spatial_lot), term_time(),
+                                                                    terms_lot(lot_terms), terms_amenities(lots)))
+  list(name = name, needs_property_sales = FALSE, uses_ev_s = FALSE,
+       fit = function(lots, props = NULL) fit_bam(make_formula(lots), lots),
+       predict = function(fit, data) predict_model(fit, data))
+}
+
+# GVK ladder and Generalized GVK.
+#
+#   form = "step0":     GV = EV_S - C(t), C external (needs construction cost)
+#   form = "unit":      GV = alpha + EV_S
+#   form = "linear":    GV = alpha + beta EV_S
+#   form = "loglinear": log GV = a + b log EV_S
+#   form = "smooth":    log GV = f(log EV_S)
+#   form = "segmented": log GV = f_m(log EV_S), one curve per municipality type
+#
+# Spatial, time and lot terms can be added to the log-link forms. With all of
+# them, the segmented form is the Generalized GVK.
+make_gvk_method <- function(name,
+                            form = c("unit", "linear", "loglinear", "smooth", "segmented", "step0"),
+                            k_spatial_lot = 0,
+                            time_smooth = FALSE,
+                            lot_terms = "none",
+                            k_curve = k_other) {
+
+  form <- match.arg(form)
+  log_link <- form %in% c("loglinear", "smooth", "segmented")
+
+  if (!log_link && (k_spatial_lot > 0 || time_smooth || lot_terms != "none")) {
+    stop("Additional terms are only implemented for the log-link forms.")
+  }
+
+  if (form == "step0") {
+    return(list(name = name, needs_property_sales = FALSE, uses_ev_s = TRUE,
+                fit = function(lots, props = NULL) {
+                  if (!file.exists(file_construction_cost)) stop("Construction cost data are not available.")
+                  readRDS(file_construction_cost)  # tibble(year, cost_per_m2)
+                },
+                predict = function(fit, data) {
+                  cost <- approx(fit$year, fit$cost_per_m2, xout = floor(data$sales_date_numeric), rule = 2)$y
+                  data$ev_s - cost * standard_houses$reference$living_space
+                }))
+  }
+
+  if (form == "unit") {
+    return(list(name = name, needs_property_sales = FALSE, uses_ev_s = TRUE,
+                fit = function(lots, props = NULL) lm(I(sales_price - ev_s) ~ 1, data = lots),
+                predict = function(fit, data) data$ev_s + coef(fit)[[1]]))
+  }
+
+  if (form == "linear") {
+    return(list(name = name, needs_property_sales = FALSE, uses_ev_s = TRUE,
+                fit = function(lots, props = NULL) lm(sales_price ~ ev_s, data = lots),
+                predict = function(fit, data) as.numeric(predict(fit, newdata = data))))
+  }
+
+  curve <- switch(form,
+                  loglinear = "log_ev_s",
+                  smooth = sprintf("s(log_ev_s, k = %d)", k_curve),
+                  segmented = c("municipality_type", sprintf("s(log_ev_s, k = %d, by = municipality_type)", k_curve)))
+
+  formula <- build_formula("sales_price", list(curve, term_spatial(k_spatial_lot),
+                                               if (time_smooth) term_time(), terms_lot(lot_terms)))
+
+  list(name = name, needs_property_sales = FALSE, uses_ev_s = TRUE, formula = formula,
+       fit = function(lots, props = NULL) fit_bam(formula, lots),
+       predict = function(fit, data) predict_model(fit, data))
+}
+
+# A7: Simplified GVK in the functional form of the Original GVK.
+#
+#   log GV ~ s(EV_S - BV(t), k = 8) + s(floor area, k = 3) + s(rest area, k = 3),
+#   Gaussian on log price.
+#
+# BV(t) = bv0 * (mean EV_S / evs0) * (1 + inflation)^-(T - t) is a deflated
+# standard building value. Above a threshold, the curve is continued linearly
+# in EV_S with a fixed slope, so that land values are continuous and
+# continuously differentiable there. The constants are set in `original_form`.
+# Retransformation from the log scale uses exp() without a bias correction,
+# unless `smearing = TRUE`.
+original_form <- list(k_curve = 8, k_area = 3,
+                      bv0 = 1e6, evs0 = 2e6, inflation = 0.013,
+                      extrapolation_slope = 0.7,
+                      smearing = FALSE)
+
+make_original_form_method <- function(name = "A7 Simplified GVK (Original form)", constants = original_form) {
+
+  add_bv <- function(data, ev_s_mean) {
+    data$bv_shift <- constants$bv0 * (ev_s_mean / constants$evs0) * (1 + constants$inflation)^(-(T_ref - data$sales_date_numeric))
+    data$ev_s_net <- data$ev_s - data$bv_shift
+    data
+  }
+
+  formula <- as.formula(sprintf(paste("log(sales_price) ~ s(ev_s_net, k = %d) +",
+                                      "s(floor_area, k = %d, pc = %s) + s(rest_area, k = %d, pc = %s)"),
+                                constants$k_curve, constants$k_area, reference_values[["floor_area"]],
+                                constants$k_area, reference_values[["rest_area"]]))
+
+  # Standard land value at the reference areas as a function of EV_S
+  curve_at_reference <- function(fit, ev_s, ev_s_mean) {
+    grid <- tibble(ev_s = ev_s, sales_date_numeric = T_ref,
+                   floor_area = reference_values[["floor_area"]], rest_area = reference_values[["rest_area"]])
+    exp(predict_model(fit$model, add_bv(grid, ev_s_mean), type = "link"))
+  }
+
+  list(name = name, needs_property_sales = FALSE, uses_ev_s = TRUE,
+
+       fit = function(lots, props = NULL) {
+         ev_s_mean <- mean(lots$ev_s)
+         model <- gam(formula, data = add_bv(lots, ev_s_mean), family = gaussian(), method = "REML")
+         fit <- list(model = model, ev_s_mean = ev_s_mean,
+                     smearing = if (constants$smearing) mean(exp(residuals(model))) else 1)
+
+         # Threshold: the smallest EV_S above the training median at which the
+         # slope of the standard land value falls to the extrapolation slope.
+         ev_grid <- seq(median(lots$ev_s), max(lots$ev_s), length.out = 400)
+         gv_grid <- curve_at_reference(fit, ev_grid, ev_s_mean)
+         slope <- diff(gv_grid) / diff(ev_grid)
+         crossing <- which(slope <= constants$extrapolation_slope)
+         fit$threshold <- if (length(crossing) > 0) ev_grid[min(crossing)] else max(lots$ev_s)
+         fit$gv_threshold <- curve_at_reference(fit, fit$threshold, ev_s_mean)
+         fit
+       },
+
+       predict = function(fit, data) {
+         data <- add_bv(data, fit$ev_s_mean)
+         terms <- predict(fit$model, newdata = data, type = "terms")
+         area_effect <- exp(rowSums(terms[, grepl("floor_area|rest_area", colnames(terms)), drop = FALSE]))
+         curve <- exp(attr(terms, "constant") + terms[, grepl("ev_s_net", colnames(terms))])
+         above <- data$ev_s > fit$threshold
+         curve[above] <- fit$gv_threshold + constants$extrapolation_slope * (data$ev_s[above] - fit$threshold)
+         as.numeric(curve * area_effect * fit$smearing)
+       })
+}
+
+# A4: Combined model of lot sales and property sales.
+#
+# Property sales enter with the building removed through the offset, so both
+# samples measure land plus the standard house. The shared spatial smooth is
+# the lot surface; the second smooth is the property-minus-lot difference.
+# Time and lot-size effects are allowed to differ between the two samples.
+make_combined_method <- function(k_spatial_lot = k_spatial, name = "A4 Combined") {
+  formula <- build_formula("sales_price", list(
+    "type",
+    sprintf("s(coordinate_east, coordinate_north, k = %d)", k_spatial_lot),
+    sprintf("s(coordinate_east, coordinate_north, k = %d, by = type_ordered)", k_spatial_lot),
+    sprintf("s(sales_date_numeric, k = %d, by = type, pc = %s)", k_other, T_ref),
+    sprintf("s(lot_size, k = 6, by = type, pc = %s)", reference_values[["lot_size"]]),
+    "offset(building_offset)"))
+
+  list(name = name, needs_property_sales = TRUE, uses_ev_s = FALSE,
+       fit = function(lots, props) {
+         lots$building_offset <- 0
+         data <- bind_rows(lots, props) %>%
+                 mutate(type = factor(as.character(type), levels = sale_type_levels),
+                        type_ordered = ordered(as.character(type), levels = sale_type_levels))
+         fit_bam(formula, data)
+       },
+       predict = function(fit, data) {
+         data$type <- factor("Lot sale", levels = sale_type_levels)
+         data$type_ordered <- ordered("Lot sale", levels = sale_type_levels)
+         data$building_offset <- 0
+         predict_model(fit, data)
+       })
+}
+
+# A5/A6: Builder's model (additive land and structure).
+#
+#   price = lot size * [g(x, y) + h_L(t)] + living space * [d(year built) + h_S(t)]
+#
+# estimated with an identity link. A5 uses property sales only; A6 adds lot
+# sales as observations without a structure. The land value of a lot is
+# lot size * g(x, y) at T_ref.
+make_builder_method <- function(include_lots, k_spatial_land = k_builder_spatial,
+                                name = if (include_lots) "A6 Builder's model with lots" else "A5 Builder's model") {
+  formula <- build_formula("sales_price", list(
+    "0",
+    sprintf("s(coordinate_east, coordinate_north, k = %d, by = lot_size)", k_spatial_land),
+    sprintf("s(sales_date_numeric, k = %d, by = lot_size, pc = %s)", k_other, T_ref),
+    sprintf("s(year_built, k = %d, by = structure_size)", k_other),
+    sprintf("s(sales_date_numeric, k = %d, by = structure_size, pc = %s)", k_other, T_ref)))
+
+  prepare <- function(data, has_structure) {
+    data$structure_size <- if (has_structure) data$living_space else 0
+    if (!has_structure) data$year_built <- reference_values[["year_built"]]
+    data
+  }
+
+  list(name = name, needs_property_sales = TRUE, uses_ev_s = FALSE,
+       fit = function(lots, props) {
+         data <- prepare(props, TRUE)
+         if (include_lots) data <- bind_rows(data, prepare(lots, FALSE))
+         fit <- fit_bam(formula, data, family = gaussian())
+         # Identification check: the time effects must vanish at T_ref.
+         probe <- prepare(data[1, ], TRUE)
+         probe$sales_date_numeric <- T_ref
+         terms <- predict(fit, newdata = probe, type = "terms")
+         stopifnot(all(abs(terms[, grepl("sales_date_numeric", colnames(terms))]) < 1e-6 * probe$sales_price))
+         fit
+       },
+       predict = function(fit, data) {
+         data <- prepare(data, FALSE)
+         predict_model(fit, data)
+       })
+}
+```
+
+
+# 6. Validation schemes
+
+A validation scheme splits the lot sales into training and test sets and
+names the property model to use for each split. Property sales are never held
+out because of the lot split; for methods that use them, the training property
+sales are the ones the property model was fitted on.
+
+- **Random:** the folds of Paper 1. Property model i is used for lot fold i.
+- **Spatial blocks:** lot sales are assigned to folds by 20 km blocks. Only
+  lot sales are held out, so the question is whether property sales can stand
+  in for missing local lot sales.
+- **Temporal forward:** train on lot sales before a cut-off, test on the
+  following year. The property model is refitted on property sales before the
+  cut-off.
+- **Learning curve:** random folds with a nested random subsample of the
+  training lot sales.
+
+```{r Validation schemes, eval=run_models}
+
+metrics <- function(data) {
+  ratio <- data$predicted / data$sales_price
+  median_ratio <- median(ratio)
+  tibble(N = nrow(data),
+         LMAPE = mean(abs(log(data$predicted) - log(data$sales_price))),
+         MAPE = 100 * mean(abs(data$predicted - data$sales_price) / data$sales_price),
+         MAE = mean(abs(data$predicted - data$sales_price)),
+         PM20 = 100 * mean(abs(data$predicted - data$sales_price) / data$sales_price <= 0.2),
+         COD = 100 * mean(abs(ratio - median_ratio)) / median_ratio,
+         PRD = mean(ratio) / (sum(data$predicted) / sum(data$sales_price)),
+         median_ratio = median_ratio,
+         share_nonpositive = mean(data$predicted <= 0))
+}
+
+# Metrics are computed on positive predictions; the share of non-positive
+# predictions (possible for the identity-link forms) is reported separately.
+performance_table <- function(predictions, by = c("scheme", "method")) {
+  overall <- predictions %>% group_by(across(all_of(by))) %>%
+             group_modify(~metrics_safe(.x)) %>% ungroup() %>% mutate(municipality_type = "All")
+  segment <- predictions %>% group_by(across(all_of(c(by, "municipality_type")))) %>%
+             group_modify(~metrics_safe(.x)) %>% ungroup() %>% mutate(municipality_type = as.character(municipality_type))
+  bind_rows(overall, segment)
+}
+
+metrics_safe <- function(data) {
+  share_nonpositive <- mean(data$predicted <= 0)
+  out <- metrics(data %>% filter(predicted > 0))
+  out$share_nonpositive <- share_nonpositive
+  out
+}
+
+# ------------------------------------------------------------------------------
+# Fold assignments
+# ------------------------------------------------------------------------------
+
+assign_spatial_folds <- function(lots, block_size, N, seed = 123) {
+  set.seed(seed)
+  blocks <- lots %>%
+            mutate(block = paste(floor(coordinate_east / block_size), floor(coordinate_north / block_size))) %>%
+            distinct(block)
+  blocks$fold <- sample(rep(seq_len(N), length.out = nrow(blocks)))
+  lots %>%
+    mutate(block = paste(floor(coordinate_east / block_size), floor(coordinate_north / block_size))) %>%
+    left_join(blocks, by = "block") %>%
+    pull(fold)
+}
+
+set.seed(123)
+lot_random_draw <- runif(nrow(dataset_lot_sales_cv))  # nested subsamples for the learning curve
+
+# ------------------------------------------------------------------------------
+# Scheme constructors. Each returns a list of splits; a split holds the
+# training and test lot ids, the property model and the training property sales.
+# ------------------------------------------------------------------------------
+
+scheme_random <- function(fraction = 1) {
+  map(seq_len(N), function(i) {
+    lots <- dataset_lot_sales_cv
+    train <- lots$validation_set != i
+    if (fraction < 1) {
+      # Within each municipality type, keep the training lots with the smallest
+      # draws; the subsamples are nested across fractions. At least
+      # `min_lots_per_segment` lots are kept per municipality type, so that the
+      # segmented curves can still be estimated.
+      keep <- lots %>% mutate(draw = lot_random_draw, in_train = train) %>%
+              group_by(municipality_type) %>%
+              mutate(draw_rank = rank(if_else(in_train, draw, Inf)),
+                     keep_flag = in_train & (draw <= quantile(draw[in_train], fraction) |
+                                             draw_rank <= min_lots_per_segment)) %>%
+              pull(keep_flag)
+      train <- keep
+    }
+    list(name = sprintf("Random fold %d", i), fold = i,
+         train_ids = lots$id[train], test_ids = lots$id[lots$validation_set == i],
+         property_model = models_gam2[[i]],
+         property_train_ids = dataset_property_sales_cv$id[dataset_property_sales_cv$validation_set != i],
+         time_cap = Inf)
+  })
+}
+
+scheme_spatial <- function(block_size = block_size_m) {
+  lots <- dataset_lot_sales_cv
+  folds <- assign_spatial_folds(lots, block_size, N)
+  map(seq_len(N), function(i) {
+    list(name = sprintf("Spatial fold %d", i), fold = i,
+         train_ids = lots$id[folds != i], test_ids = lots$id[folds == i],
+         property_model = models_gam2[[i]],
+         property_train_ids = dataset_property_sales_cv$id[dataset_property_sales_cv$validation_set != i],
+         time_cap = Inf)
+  })
+}
+
+# Property models refitted on property sales before each cut-off. The time
+# smooth is constrained at the cut-off instead of T_ref, and the reference
+# property is otherwise unchanged. This uses Paper 1's formula exactly.
+make_gam2_formula <- function(k_spatial, k_other, ref) {
+  as.formula(paste0("sales_price ~ ",
+                    "s(coordinate_east, coordinate_north, ", "k = ", k_spatial, ", ", "pc = c(", ref[["coordinate_east"]], ", ", ref[["coordinate_north"]], ")) + ",
+                    "s(sales_date_numeric, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["sales_date_numeric"]], ") + ",
+                    "s(year_built, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["year_built"]], ") + ",
+                    "s(year_rebuilt, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["year_rebuilt"]], ") + ",
+                    "s(living_space, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["living_space"]], ") + ",
+                    "s(lot_size, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["lot_size"]], ") + ",
+                    "s(coast_distance, k = ", k_other, ", pc = ", ref[["coast_distance"]], ") + ",
+                    "s(lake_distance, k = ", k_other, ", pc = ", ref[["lake_distance"]], ") + ",
+                    "s(stream_distance, k = ", k_other, ", pc = ", ref[["stream_distance"]], ") + ",
+                    "s(road_distance, k = ", k_other, ", pc = ", ref[["road_distance"]], ") + ",
+                    "s(highway_distance, k = ", k_other, ", pc = ", ref[["highway_distance"]], ") + ",
+                    "s(train_station_distance, k = ", k_other, ", pc = ", ref[["train_station_distance"]], ") + ",
+                    "s(railway_distance, k = ", k_other, ", pc = ", ref[["railway_distance"]], ") + ",
+                    "s(windturbine_distance, k = ", k_other, ", pc = ", ref[["windturbine_distance"]], ") + ",
+                    "s(ocean_view, k = ", k_other, ", pc = ", ref[["ocean_view"]], ") + ",
+                    "s(lake_view, k = ", k_other, ", pc = ", ref[["lake_view"]], ") + ",
+                    "s(forest_size, k = ", k_other, ", pc = ", ref[["forest_size"]], ") + ",
+                    "s(number_of_bathrooms, k = 2, ", "by = municipality_type, ", "pc = ", ref[["number_of_bathrooms"]], ") + ",
+                    "house_type * municipality_type + ",
+                    "roof_type * municipality_type + ",
+                    "wall_type * municipality_type + ",
+                    "heating_type * municipality_type"))
+}
+
+scheme_temporal <- function(cutoffs = temporal_cutoffs) {
+  map(seq_along(cutoffs), function(j) {
+    cutoff <- cutoffs[j]
+    property_model <- cached(sprintf("property_model_cutoff_%s", cutoff), {
+      ref <- reference_values
+      ref[["sales_date_numeric"]] <- cutoff
+      training <- dataset_property_sales_cv %>% filter(sales_date_numeric < cutoff)
+      bam(make_gam2_formula(k_spatial, k_other, ref), data = training, family = tw(link = "log"),
+          method = "fREML", chunk.size = nrow(training))
+    })
+    lots <- dataset_lot_sales_cv
+    list(name = sprintf("Cut-off %s", cutoff), fold = j,
+         train_ids = lots$id[lots$sales_date_numeric < cutoff],
+         test_ids = lots$id[lots$sales_date_numeric >= cutoff & lots$sales_date_numeric < cutoff + 1],
+         property_model = property_model,
+         property_train_ids = dataset_property_sales_cv$id[dataset_property_sales_cv$sales_date_numeric < cutoff],
+         time_cap = cutoff)
+  })
+}
+
+# ------------------------------------------------------------------------------
+# Running one method on one scheme
+# ------------------------------------------------------------------------------
+
+run_split <- function(method, split, spec = spec_main) {
+  lots <- prepare_lot_data(dataset_lot_sales_cv, split$property_model, spec, split$time_cap)
+  train <- lots %>% filter(id %in% split$train_ids)
+  test <- lots %>% filter(id %in% split$test_ids)
+
+  props <- NULL
+  if (method$needs_property_sales) {
+    props <- dataset_property_sales_cv %>% filter(id %in% split$property_train_ids)
+    props <- prepare_property_data(props, split$property_model, spec, split$time_cap)
+  }
+
+  fit <- method$fit(train, props)
+  list(fit = fit,
+       predictions = tibble(id = test$id, sales_price = test$sales_price,
+                            municipality_type = factor(as.character(test$municipality_type), levels = municipality_type_levels),
+                            predicted = method$predict(fit, test),
+                            split_name = split$name, fold = split$fold))
+}
+
+run_cv <- function(method, splits, scheme_name, spec = spec_main, keep_fits = FALSE) {
+  key <- paste("cv", scheme_name, gsub("[^A-Za-z0-9]+", "_", method$name), spec_label(spec), sep = "__")
+  cached(key, {
+    results <- map(splits, ~run_split(method, .x, spec))
+    out <- list(predictions = bind_rows(map(results, "predictions")) %>%
+                  mutate(method = method$name, scheme = scheme_name, spec = spec_label(spec)))
+    if (keep_fits) out$fits <- map(results, "fit")
+    out
+  })
+}
+```
+
+
+# 7. Experiment A: comparison of methods
+
+The core comparison is the vacant-land model (A1), the builder's model
+(A5, A6), the Simplified GVK in the Original form (A7) and the Generalized GVK
+(A8). The combined model (A4) is included as a candidate; it forces lots and
+property sales to share a spatial surface up to a penalized difference. The
+residual methods with replacement cost (A2, A3) need construction-cost data
+and are not run.
+
+The spatial basis dimensions of the lot models are chosen first, by random
+cross-validation over `k_lot_spatial_grid`.
+
+```{r Choose spatial basis for lot models, eval=run_models}
+
+splits_random <- scheme_random()
+
+k_selection <- map_dfr(k_lot_spatial_grid, function(k) {
+  candidates <- list(make_vacant_land_method(k, name = sprintf("A1 k=%d", k)),
+                     make_gvk_method(sprintf("A8 k=%d", k), form = "segmented", k_spatial_lot = k,
+                                     time_smooth = TRUE, lot_terms = "floor_rest"))
+  map_dfr(candidates, function(m) {
+    run_cv(m, splits_random, "random")$predictions %>%
+      metrics_safe() %>%
+      mutate(method = m$name, k = k, family = substr(m$name, 1, 2))
+  })
+})
+
+k_selection
+save_table(k_selection, "expA_k_selection")
+
+k_selected <- k_selection %>% group_by(family) %>% slice_min(LMAPE, n = 1, with_ties = FALSE) %>%
+              { setNames(.$k, .$family) }
+k_selected
+
+plot_k_selection <- ggplot(k_selection, aes(k, LMAPE, colour = family)) +
+                    geom_line() + geom_point() +
+                    labs(x = "Spatial basis dimension of the lot model", y = "Validation LMAPE", colour = NULL) +
+                    theme_minimal()
+save_figure(plot_k_selection, "expA_k_selection", width = 7, height = 4)
+plot_k_selection
+```
+
+```{r Experiment A, eval=run_models}
+
+methods_core <- list(
+  A1 = make_vacant_land_method(k_selected[["A1"]]),
+  A4 = make_combined_method(),
+  A5 = make_builder_method(include_lots = FALSE),
+  A6 = make_builder_method(include_lots = TRUE),
+  A7 = make_original_form_method(),
+  A8 = make_gvk_method("A8 Generalized GVK", form = "segmented", k_spatial_lot = k_selected[["A8"]],
+                       time_smooth = TRUE, lot_terms = "floor_rest")
+)
+
+cv_A <- map(methods_core, ~run_cv(.x, splits_random, "random", keep_fits = TRUE))
+predictions_A <- bind_rows(map(cv_A, "predictions"))
+
+performance_A <- performance_table(predictions_A)
+performance_A
+save_table(performance_A, "expA_performance_random")
+```
+
+
+# 8. Experiment B: inside the GVK
+
+Each variant changes one element of a base specification, the segmented
+log-scale curve with the main EV_S specification. The ladder (steps 1 to 5)
+is run first; the remaining questions are then isolated one at a time.
+
+```{r Experiment B, eval=run_models}
+
+spec_reference_lot <- modifyList(spec_main, list(lot_size = "reference"))
+spec_time_T <- modifyList(spec_main, list(time = "T"))
+
+variant <- function(question, label, method, spec = spec_main) {
+  list(question = question, variant = label, method = method, spec = spec)
+}
+
+variants_B <- list(
+  variant("Ladder", "Step 1: GV = alpha + EV_S", make_gvk_method("B Step 1", form = "unit")),
+  variant("Ladder", "Step 2: GV = alpha + beta EV_S", make_gvk_method("B Step 2", form = "linear")),
+  variant("Ladder", "Step 2b: log-linear", make_gvk_method("B Step 2b", form = "loglinear")),
+  variant("Ladder", "Step 3: smooth", make_gvk_method("B Step 3", form = "smooth")),
+  variant("Ladder", "Step 4: segmented", make_gvk_method("B Step 4", form = "segmented")),
+  variant("Ladder", "Step 5: Generalized GVK", methods_core$A8),
+  variant("Lot size", "Reference lot + s(lot size)", make_gvk_method("B Lot reference", form = "segmented", lot_terms = "lot_size"), spec_reference_lot),
+  variant("Lot size", "Actual lot + s(lot size)", make_gvk_method("B Lot actual", form = "segmented", lot_terms = "lot_size")),
+  variant("Time", "EV_S at T + s(t)", make_gvk_method("B Time T", form = "segmented", time_smooth = TRUE), spec_time_T),
+  variant("Time", "EV_S at sale + s(t)", make_gvk_method("B Time sale", form = "segmented", time_smooth = TRUE)),
+  variant("Spatial correction", "Segmented + s(x, y)", make_gvk_method("B Spatial", form = "segmented", k_spatial_lot = k_selected[["A8"]])),
+  variant("Development potential", "Floor and rest area", make_gvk_method("B Floor rest", form = "segmented", lot_terms = "floor_rest")),
+  variant("Development potential", "Coverage and divisions", make_gvk_method("B Coverage divisions", form = "segmented", lot_terms = "coverage_divisions"))
+)
+
+if (file.exists(file_construction_cost)) {
+  variants_B <- c(list(variant("Ladder", "Step 0: GV = EV_S - C(t)", make_gvk_method("B Step 0", form = "step0"))), variants_B)
+}
+
+predictions_B <- map_dfr(variants_B, function(v) {
+  run_cv(v$method, splits_random, "random", spec = v$spec)$predictions %>%
+    mutate(question = v$question, variant = v$variant)
+})
+
+performance_B <- performance_table(predictions_B, by = c("question", "variant"))
+performance_B
+save_table(performance_B, "expB_performance")
+```
+
+### Ladder figure
+
+The fitted curves of steps 1 to 3 on the scale of EV_S, using fold 1, with the
+implied standard building value EV_S − GV dashed.
+
+```{r Ladder figure, eval=run_models}
+
+lots_fold1 <- prepare_lot_data(dataset_lot_sales_cv, models_gam2$Model1, spec_main) %>%
+              filter(validation_set != 1)
+
+ladder_methods <- list(`Step 1` = make_gvk_method("B Step 1", form = "unit"),
+                       `Step 2` = make_gvk_method("B Step 2", form = "linear"),
+                       `Step 2b` = make_gvk_method("B Step 2b", form = "loglinear"),
+                       `Step 3` = make_gvk_method("B Step 3", form = "smooth"))
+
+ev_range <- quantile(lots_fold1$ev_s, c(0.01, 0.99))
+curve_grid <- tibble(ev_s = exp(seq(log(ev_range[1]), log(ev_range[2]), length.out = 200)),
+                     log_ev_s = log(ev_s))
+
+ladder_curves <- imap_dfr(ladder_methods, function(m, step) {
+  fit <- m$fit(lots_fold1)
+  curve_grid %>% mutate(step = step, land_value = m$predict(fit, curve_grid),
+                        building_value = ev_s - land_value)
+})
+
+plot_ladder <- ggplot(ladder_curves, aes(ev_s / 1e6, colour = step)) +
+               geom_point(data = lots_fold1, aes(ev_s / 1e6, sales_price / 1e6), inherit.aes = FALSE,
+                          alpha = 0.1, size = 0.4) +
+               geom_line(aes(y = land_value / 1e6)) +
+               geom_line(aes(y = building_value / 1e6), linetype = "dashed") +
+               labs(x = expression(EV[S]~"[million DKK]"), y = "Land value (solid) and implied building value (dashed) [million DKK]",
+                    colour = NULL) +
+               theme_minimal()
+
+save_figure(plot_ladder, "expB_ladder", width = 8, height = 6)
+plot_ladder
+```
+
+
+# 9. Experiment C: validation and sensitivity
+
+```{r Experiment C validation, eval=run_models}
+
+methods_C <- methods_core
+
+# Spatial block validation (lot sales held out, property sales kept)
+splits_spatial <- scheme_spatial()
+predictions_C_spatial <- bind_rows(map(methods_C, ~run_cv(.x, splits_spatial, "spatial")$predictions))
+
+# Learning curve over the fraction of training lot sales
+predictions_C_learning <- map_dfr(learning_fractions, function(f) {
+  splits <- scheme_random(fraction = f)
+  bind_rows(map(methods_C, ~run_cv(.x, splits, sprintf("random_fraction_%.2f", f))$predictions)) %>%
+    mutate(fraction = f)
+})
+
+# Temporal forward validation (refits the property model at each cut-off)
+predictions_C_temporal <- NULL
+if (run_temporal_cv) {
+  splits_temporal <- scheme_temporal()
+  predictions_C_temporal <- bind_rows(map(methods_C, ~run_cv(.x, splits_temporal, "temporal")$predictions))
+}
+
+performance_C <- bind_rows(
+  performance_table(predictions_A),
+  performance_table(predictions_C_spatial),
+  if (!is.null(predictions_C_temporal)) performance_table(predictions_C_temporal)
+)
+performance_C
+save_table(performance_C, "expC_performance_by_scheme")
+
+performance_learning <- performance_table(predictions_C_learning, by = c("fraction", "method"))
+save_table(performance_learning, "expC_learning_curve")
+
+plot_learning <- performance_learning %>%
+                 filter(municipality_type == "All") %>%
+                 ggplot(aes(fraction, LMAPE, colour = method)) +
+                 geom_line() + geom_point() +
+                 scale_x_continuous(labels = percent) +
+                 labs(x = "Fraction of training lot sales", y = "Validation LMAPE", colour = NULL) +
+                 theme_minimal()
+save_figure(plot_learning, "expC_learning_curve", width = 8, height = 5)
+plot_learning
+```
+
+### Standard-house sensitivity
+
+The invariance proposition predicts that, with a property model that is
+separable between building and location within municipality types, land values
+from curves estimated per municipality type do not depend on the standard
+house, whereas pooled curves and the unit-slope curve do. The spread of log
+land values on the stock across standard houses is σ_standard.
+
+```{r Standard-house sensitivity, eval=run_models}
+
+methods_sensitivity <- list(
+  `Step 1 (unit slope)` = make_gvk_method("S Step 1", form = "unit"),
+  `Step 2 (linear)` = make_gvk_method("S Step 2", form = "linear"),
+  `Step 3 (pooled smooth)` = make_gvk_method("S Step 3", form = "smooth"),
+  `Step 4 (segmented)` = make_gvk_method("S Step 4", form = "segmented"),
+  `A7 Original form` = methods_core$A7
+)
+
+# Stock subsample (stratified by municipality type) to keep this affordable
+set.seed(123)
+stock_sample <- dataset_properties %>% group_by(municipality_type) %>% slice_sample(n = 5000) %>% ungroup()
+
+sensitivity_stock <- cached("sensitivity_standard_house", {
+  imap_dfr(methods_sensitivity, function(m, label) {
+    map_dfr(names(standard_houses), function(h) {
+      spec <- modifyList(spec_main, list(house = h))
+      lots <- prepare_lot_data(dataset_lot_sales_cv, models_gam2$Model1, spec) %>% filter(validation_set != 1)
+      fit <- m$fit(lots)
+      stock <- prepare_lot_data(stock_sample, models_gam2$Model1, spec)
+      tibble(id = stock$id, municipality_type = stock$municipality_type,
+             method = label, house = h, land_value = m$predict(fit, stock))
+    })
+  })
+})
+
+# sigma_standard is defined only where all standard houses give a positive
+# land value; the share of properties where some house gives a non-positive
+# value is reported alongside (this happens with the unit-slope curve).
+sigma_standard <- sensitivity_stock %>%
+                  group_by(method, id, municipality_type) %>%
+                  summarise(all_positive = all(land_value > 0),
+                            sigma_standard = if (all_positive) sd(log(land_value)) else NA_real_,
+                            .groups = "drop") %>%
+                  group_by(method) %>%
+                  summarise(share_nonpositive = mean(!all_positive),
+                            median = median(sigma_standard, na.rm = TRUE),
+                            p90 = quantile(sigma_standard, 0.9, na.rm = TRUE),
+                            max = max(sigma_standard, na.rm = TRUE), .groups = "drop")
+sigma_standard
+save_table(sigma_standard, "expC_sigma_standard")
+```
+
+
+# 10. Experiment D: the valuation stock
+
+Land values for all valuation properties, from each core method and each of
+the four fold fits. The outputs are the land value and land value per m², the
+land share of the property value, the implied building value
+EV − GV and the share that is negative, the ensemble spread σ_Ensemble, the
+model-based standard error σ_GAM of the Generalized GVK, and the spread across
+methods σ_method. The uncertainty components are reported separately and are
+not combined.
+
+```{r Experiment D, eval=run_models}
+
+stock_predictions <- cached("stock_predictions", {
+  imap_dfr(cv_A, function(cv, key) {
+    method <- methods_core[[key]]
+    map_dfr(seq_len(N), function(i) {
+      stock <- prepare_lot_data(dataset_properties, models_gam2[[i]], spec_main)
+      land_value <- method$predict(cv$fits[[i]], stock)
+      tibble(id = stock$id, method = method$name, fold = i, land_value = land_value)
+    })
+  })
+})
+
+stock_summary <- stock_predictions %>%
+                 group_by(id, method) %>%
+                 summarise(land_value = if (all(land_value > 0)) geometric_mean(land_value) else mean(land_value),
+                           sigma_ensemble = if (all(land_value > 0)) sd(log(land_value)) else NA_real_,
+                           .groups = "drop")
+
+sigma_method <- stock_summary %>%
+                filter(land_value > 0) %>%
+                group_by(id) %>%
+                summarise(sigma_method = sd(log(land_value)), n_methods = n(), .groups = "drop")
+
+# Model-based standard error of the Generalized GVK (fold 1, link scale)
+a8_stock <- prepare_lot_data(dataset_properties, models_gam2$Model1, spec_main)
+sigma_gam_A8 <- tibble(id = a8_stock$id,
+                       sigma_gam = as.numeric(predict(cv_A$A8$fits[[1]], newdata = align_factor_levels(a8_stock, cv_A$A8$fits[[1]]),
+                                                      type = "link", se.fit = TRUE)$se.fit))
+
+property_values_stock <- ev_stock %>%
+                         transmute(id, property_value = exp(rowMeans(log(as.matrix(across(starts_with("ev__")))))))
+
+stock_results <- stock_summary %>%
+                 left_join(property_values_stock, by = "id") %>%
+                 left_join(dataset_properties %>% select(id, lot_size, municipality_type, coordinate_east, coordinate_north), by = "id") %>%
+                 mutate(municipality_type = factor(as.character(municipality_type), levels = municipality_type_levels),
+                        land_value_per_m2 = land_value / lot_size,
+                        land_share = land_value / property_value,
+                        building_value = property_value - land_value)
+
+stock_table <- bind_rows(stock_results %>% mutate(municipality_type = "All"),
+                         stock_results %>% mutate(municipality_type = as.character(municipality_type))) %>%
+               group_by(method, municipality_type) %>%
+               summarise(n = n(),
+                         median_land_value = median(land_value),
+                         median_land_value_per_m2 = median(land_value_per_m2),
+                         median_land_share = median(land_share),
+                         share_negative_building_value = mean(building_value < 0),
+                         share_nonpositive_land_value = mean(land_value <= 0),
+                         median_sigma_ensemble = median(sigma_ensemble, na.rm = TRUE),
+                         .groups = "drop")
+stock_table
+save_table(stock_table, "expD_stock_summary")
+
+uncertainty_table <- stock_results %>%
+                     filter(method == methods_core$A8$name) %>%
+                     select(id, municipality_type, sigma_ensemble) %>%
+                     left_join(sigma_gam_A8, by = "id") %>%
+                     left_join(sigma_method, by = "id") %>%
+                     group_by(municipality_type) %>%
+                     summarise(across(c(sigma_ensemble, sigma_gam, sigma_method),
+                                      list(median = ~median(.x, na.rm = TRUE), p90 = ~quantile(.x, 0.9, na.rm = TRUE))),
+                               .groups = "drop")
+uncertainty_table
+save_table(uncertainty_table, "expD_uncertainty_components")
+
+saveRDS(stock_results, file.path(dir_out, "expD_stock_results.rds"))
+```
+
+```{r Experiment D maps, eval=run_models, fig.width=14, fig.height=7}
+
+stock_map <- function(data, value, title, trans = "identity", labels = waiver()) {
+  data %>%
+    mutate(cell_east = 5000 * (floor(coordinate_east / 5000) + 0.5),
+           cell_north = 5000 * (floor(coordinate_north / 5000) + 0.5)) %>%
+    group_by(cell_east, cell_north) %>%
+    summarise(value = median({{ value }}, na.rm = TRUE), .groups = "drop") %>%
+    ggplot() +
+    geom_tile(aes(cell_east, cell_north, fill = value)) +
+    coastline +
+    scale_fill_viridis_c(trans = trans, labels = labels, name = title) +
+    map_theme
+}
+
+a8_results <- stock_results %>% filter(method == methods_core$A8$name)
+
+plot_stock_maps <- stock_map(a8_results, land_value_per_m2, "Land value\n[DKK per m²]", trans = "log10") +
+                   stock_map(a8_results, land_share, "Land share", labels = percent) +
+                   stock_map(a8_results %>% left_join(sigma_method, by = "id"), sigma_method, "sigma_method")
+
+save_figure(plot_stock_maps, "expD_maps", width = 18, height = 7)
+plot_stock_maps
+```
+
+
+# Session information
+
+```{r Session info}
+sessionInfo()
+```
