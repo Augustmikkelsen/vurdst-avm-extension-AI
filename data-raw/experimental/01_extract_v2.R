@@ -652,7 +652,7 @@ if (antag_historik) {
 # 5. Add geographic variables
 # =============================================================================
 
-geographical_subdivisions <- read.csv2("geographical_subdivisions.csv")
+geographical_subdivisions <- read.csv2(here::here("data", "geographical_subdivisions.csv"))
 
 
 # Check that municipality number uniquely identifies a row in the lookup table
@@ -682,6 +682,6 @@ stopifnot(nrow(ejendomssalg) > 0L, nrow(grundsalg) > 0L, nrow(vurderingsejendomm
 # 7. Save data
 # =============================================================================
 
-saveRDS(ejendomssalg, "ejendomssalg_ny.rds")
-saveRDS(grundsalg, "grundsalg_ny.rds")
-saveRDS(vurderingsejendomme, "vurderingsejendomme_ny.rds")
+saveRDS(ejendomssalg, here::here("data", "ejendomssalg_ny.rds"))
+saveRDS(grundsalg, here::here("data", "grundsalg_ny.rds"))
+saveRDS(vurderingsejendomme, here::here("data", "vurderingsejendomme_ny.rds"))

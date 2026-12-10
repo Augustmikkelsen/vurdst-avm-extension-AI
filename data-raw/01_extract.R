@@ -408,7 +408,7 @@ if (antag_historik){
 # 4. Add some geographic variables
 # -------------------------
 
-geographical_subdivisions <- read.csv2("geographical_subdivisions.csv")
+geographical_subdivisions <- read.csv2(here::here("data", "geographical_subdivisions.csv"))
 
 ejendomssalg <- left_join(ejendomssalg, geographical_subdivisions, by = c("vurinfo.kommunenummer"="kommunenummer"))
 grundsalg <- left_join(grundsalg, geographical_subdivisions, by = c("vurinfo.kommunenummer"="kommunenummer"))
@@ -418,7 +418,7 @@ vurderingsejendomme <- left_join(vurderingsejendomme, geographical_subdivisions,
 # 5. Save data
 # -------------------------
 
-saveRDS(ejendomssalg, "ejendomssalg.rds")
-saveRDS(grundsalg, "grundsalg.rds")
-saveRDS(vurderingsejendomme, "vurderingsejendomme.rds")
+saveRDS(ejendomssalg, here::here("data", "ejendomssalg.rds"))
+saveRDS(grundsalg, here::here("data", "grundsalg.rds"))
+saveRDS(vurderingsejendomme, here::here("data", "vurderingsejendomme.rds"))
 

@@ -7,6 +7,12 @@ header-includes:
   - \usepackage{xcolor}
 ---
 
+```{r data-dir, include=FALSE}
+# All inputs and outputs of this notebook live in data/ (gitignored).
+if (!dir.exists(here::here("data"))) dir.create(here::here("data"))
+knitr::opts_knit$set(root.dir = here::here("data"))
+```
+
 This notebook generates the dataset of Danish single family properties, property sales and lot sales used as input for the statistical analysis. 
 
 ```{r setup,  eval=TRUE, include=FALSE}
@@ -33,37 +39,23 @@ unpack_element <- function(data, col, keep_empty = FALSE, ...) {
 ## 1. Load raw datasets
 
 The analysis is based on three datasets containing properties, property sales,
-and lot sales. The datasets are archived on Zenodo and are downloaded
-automatically if they are not already available in the working directory.
+and lot sales. This experimental version reads the "_ny" extracts produced
+by `data-raw/experimental/01_extract_v2.R`, which must be in `data/`.
 
 ```{r Load datasets, eval=TRUE, echo=TRUE, warning=FALSE}
 
-zenodo_record <- "21359555"
-zenodo_api <- paste0("https://zenodo.org/api/records/", zenodo_record)
+# This experimental build reads the "_ny" extracts written by
+# data-raw/experimental/01_extract_v2.R. Zenodo record 21359555 holds the
+# extracts under the plain names (vurderingsejendomme.rds etc.), which are what
+# data-raw/02_build_dataset.Rmd uses. The original version of this chunk
+# downloaded the plain names but read the "_ny" names, so it failed on a clean
+# checkout. It now checks for the "_ny" files and stops with a clear message.
+files <- c("vurderingsejendomme_ny.rds", "ejendomssalg_ny.rds", "grundsalg_ny.rds")
 
-files <- c("vurderingsejendomme.rds", "ejendomssalg.rds", "grundsalg.rds")
-
-# Download files from Zenodo if they are not available locally
-record <- fromJSON(zenodo_api)
-
-options(timeout = 3600)
-
-for (file in files) {
-
-  if (!file.exists(file)) {
-
-    i <- match(file, record$files$key)
-
-    if (is.na(i)) {
-      stop("File not found in Zenodo record: ", file)
-    }
-
-    message("Downloading ", file, " from Zenodo...")
-
-    curl_download(record$files$links$self[i],
-                  destfile = file,
-                  quiet = FALSE)
-  }
+missing_files <- files[!file.exists(files)]
+if (length(missing_files) > 0) {
+  stop("Missing in data/: ", paste(missing_files, collapse = ", "),
+       ". Run data-raw/experimental/01_extract_v2.R first (internal data only).")
 }
 
 # Load datasets

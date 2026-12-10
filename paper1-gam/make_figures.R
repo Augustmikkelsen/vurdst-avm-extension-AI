@@ -7,7 +7,8 @@ library(ggrastr)
 library(cowplot)
 library(scales)
 devtools::load_all("~/projekter/develop/pakker/plotDK/")
-setwd("~/vurdst-avm-extension/")
+source(here::here("R", "paths.R"))
+setwd(paper_output_dir("paper1"))  # reads saved_files/ written by paper1-gam/analysis.Rmd
 
 
 if (!dir.exists("Paper_figures")) {
@@ -33,7 +34,7 @@ municipality_type_colors <- c("Capital" = "#4E9F8E",
                               "Rural" = "#93B94B")
 
 
-dataset <- readRDS("model_dataset.rds") %>% filter(type == "Property sale")
+dataset <- load_model_dataset() %>% filter(type == "Property sale")
 
 dataset_municipalities <- dataset %>%
                           group_by(municipality, municipality_type) %>%
@@ -232,9 +233,9 @@ ggplot2::ggsave("Paper_figures/Figure5.pdf", Figure5, width = 9.5, height = 6)
 plot_test_residuals_log <- readRDS("saved_files/plot_validation_residuals_log.rds")
 plot_test_residuals_percent <- readRDS("saved_files/plot_validation_residuals_percent.rds")
 plot_test_residuals <- readRDS("saved_files/plot_validation_residuals.rds")
-plot_log_errors <- readRDS("~/vurdst-avm-extension/saved_files/plot_log_errors.rds")
-plot_percentage_errors <- readRDS("~/vurdst-avm-extension/saved_files/plot_percentage_errors.rds")
-plot_errors <- readRDS("~/vurdst-avm-extension/saved_files/plot_errors.rds")
+plot_log_errors <- readRDS("saved_files/plot_log_errors.rds")
+plot_percentage_errors <- readRDS("saved_files/plot_percentage_errors.rds")
+plot_errors <- readRDS("saved_files/plot_errors.rds")
 
 plot_test_residuals_log <- plot_test_residuals_log + guides(color = "none") + theme(legend.position = c(0.5, 0.1))
 plot_test_residuals_percent <- plot_test_residuals_percent + guides(color = "none") + theme(legend.position = c(0.5, 0.1))
