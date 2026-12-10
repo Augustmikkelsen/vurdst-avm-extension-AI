@@ -9,8 +9,8 @@ simplified and extended version of the Danish Public Valuation Agency's
   [`7882c29`](https://github.com/skat/vurdst-avm-extension/commit/7882c297a714a048bd4422aca688534a95fd3168)
   (10 December 2026), with a fresh history. The original repository is
   maintained by hand and is not changed from here.
-- **No data in git.** Sale-level datasets are downloaded from Zenodo or
-  obtained locally into `data/` (see [data/README.md](data/README.md)).
+- **Data.** The analysis dataset `data/model_dataset.rds` is included, so
+  the papers run straight after cloning (see [data/README.md](data/README.md)).
 
 ## Layout
 
@@ -32,6 +32,8 @@ paper2-land/             Paper II: land mass appraisal
   analysis.Rmd             = Analysis_v2.Rmd
 paper3-accuracy/         Paper III: accuracy of hedonic models (work in progress)
   analysis.Rmd             setup/data + Section 5 of the original Analysis.Rmd
+run.R                    headless runner (Rscript run.R <targets>)
+install_packages.R       installs the CRAN packages used
 output/                  gitignored; one folder per paper (saved_files, checkpoints, cache, figures)
 ```
 
@@ -40,10 +42,44 @@ is still in the initial commit of this repository and in the original repo.
 
 ## How to reproduce
 
-Open `vurdst-avm-extension.Rproj` (or run from anywhere inside the repo; paths
-use `here::here()`).
+### Quick start (headless, e.g. in tmux on an RStudio server)
 
-1. **Data.** Put `model_dataset.rds` in `data/`, or build it by knitting
+```bash
+git clone https://github.com/Augustmikkelsen/vurdst-avm-extension-AI.git
+cd vurdst-avm-extension-AI
+Rscript install_packages.R          # once: installs missing CRAN packages
+
+tmux new -s avm                      # detach with Ctrl-b d, reattach with: tmux attach -t avm
+mkdir -p output
+LANG=en_US.UTF-8 Rscript run.R paper1-models paper2 2>&1 | tee output/run.log
+```
+
+`run.R` targets:
+
+| Target | What it does | Output |
+|---|---|---|
+| `paper1-models` | Fits only Paper I's four municipality-type GAMs (`models_gam2`), which Paper II needs. Skipped if they already exist (add `--force` to refit). | `output/paper1/saved_files/` |
+| `paper1` | Knits the full Paper I notebook (all three model sets, figures, diagnostics, basis study). Slow. | `output/paper1/` |
+| `paper2` | Knits the Paper II notebook. By default only setup and data diagnostics run. | `output/paper2/` |
+
+Environment variables:
+
+- `AVM_WORKERS` (default 4): folds fitted in parallel.
+- `AVM_FORMAT`: `html` (default) or `pdf`, which needs LaTeX.
+- `PAPER2_RUN_MODELS=TRUE`: also fits the Paper II land models (Sections 5–10).
+- `PAPER2_RUN_TEMPORAL=TRUE`: adds temporal validation, which refits Paper I's GAM at each cut-off and is slow.
+
+**Requirements**
+
+- **Locale:** R must run in a UTF-8 locale (the data contain "Køge").
+- **Pandoc:** `rmarkdown` needs pandoc. If `Rscript` can't find it outside RStudio, set `RSTUDIO_PANDOC` to RStudio Server's pandoc folder (for example `/usr/lib/rstudio-server/bin/quarto/bin/tools`).
+- **Memory:** each fold of the Paper I GAM uses `k = 1500` and is fitted in one chunk (`chunk.size = n`), and a single fold needs more than 16 GB of RAM. With `AVM_WORKERS=4`, plan for roughly 64–100 GB. With less memory, use `AVM_WORKERS=1` or `2`. Each fold can take several hours on one core.
+
+### Notebooks
+
+Paths use `here::here()`, so the notebooks also knit interactively from RStudio:
+
+1. **Data.** `data/model_dataset.rds` is included. It can be rebuilt by knitting
    `data-raw/02_build_dataset.Rmd`, which downloads the three intermediate
    extracts from Zenodo into `data/`. `data-raw/01_extract.R` needs internal
    Vurderingsstyrelsen data and packages and is kept as documentation.
@@ -52,12 +88,13 @@ use `here::here()`).
    into `output/paper1/Paper_figures/` (it still loads the internal `plotDK`
    package).
 3. **Paper II.** Knit `paper2-land/analysis.Rmd`. It reads Paper I's fitted
-   models from `output/paper1/saved_files/models_gam2.rds`, so step 2 must
-   have run. Outputs go to `output/paper2/`.
+   models from `output/paper1/saved_files/models_gam2.rds`, so step 2 (or
+   `Rscript run.R paper1-models`) must have run. Outputs go to `output/paper2/`.
 4. **Paper III.** `paper3-accuracy/analysis.Rmd` is work in progress; its
    analysis chunks are `eval=FALSE`.
 
-Packages are not pinned yet (no `renv.lock`).
+Packages are not pinned yet (no `renv.lock`); `install_packages.R` installs
+current CRAN versions.
 
 ## Data
 

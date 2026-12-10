@@ -1,6 +1,6 @@
 # ------------------------------------------------------------------------------
-# Data: never committed. Sale-level data are downloaded from Zenodo or obtained
-# locally (see README). Only the two small public lookup tables are tracked.
+# Data: only the published analysis dataset (data/model_dataset.rds) and the two
+# small lookup tables are tracked. Other extracts stay local (see data/README.md).
 # ------------------------------------------------------------------------------
 *.rds
 *.RDS
@@ -13,12 +13,14 @@
 *.zip
 !data/geographical_subdivisions.csv
 !data/coordinates_ocean_land.csv
+!data/model_dataset.rds
 
 # data/ holds datasets locally; only its README and the lookups are tracked
 data/*
 !data/README.md
 !data/geographical_subdivisions.csv
 !data/coordinates_ocean_land.csv
+!data/model_dataset.rds
 
 # Generated outputs and caches (all paper outputs go to output/<paper>/)
 output/
