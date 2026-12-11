@@ -51,7 +51,7 @@ Rscript install_packages.R          # once: installs missing CRAN packages
 
 tmux new -s avm                      # detach with Ctrl-b d, reattach with: tmux attach -t avm
 mkdir -p output
-LANG=en_US.UTF-8 Rscript run.R paper1-models paper2 2>&1 | tee output/run.log
+LANG=C.UTF-8 LC_ALL=C.UTF-8 Rscript run.R paper1-models paper2 2>&1 | tee output/run.log
 ```
 
 `run.R` targets:
@@ -71,7 +71,7 @@ Environment variables:
 
 **Requirements**
 
-- **Locale:** R must run in a UTF-8 locale (the data contain "Køge").
+- **Locale:** R must run in a UTF-8 locale (the data contain "Køge"). `C.UTF-8` exists on almost every Linux system; `locale -a | grep -i utf` lists the alternatives.
 - **Pandoc:** `rmarkdown` needs pandoc. If `Rscript` can't find it outside RStudio, set `RSTUDIO_PANDOC` to RStudio Server's pandoc folder (for example `/usr/lib/rstudio-server/bin/quarto/bin/tools`).
 - **Memory:** each fold of the Paper I GAM uses `k = 1500` and is fitted in one chunk (`chunk.size = n`), and a single fold needs more than 16 GB of RAM. With `AVM_WORKERS=4`, plan for roughly 64–100 GB. With less memory, use `AVM_WORKERS=1` or `2`. Each fold can take several hours on one core.
 

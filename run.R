@@ -42,7 +42,7 @@ root <- normalizePath(".")
 # The data contain Danish characters (e.g. the reference municipality Køge).
 if (!isTRUE(l10n_info()[["UTF-8"]])) {
   stop("R is not running in a UTF-8 locale. Start it with, for example,\n",
-       "  LANG=en_US.UTF-8 Rscript run.R ...")
+       "  LANG=C.UTF-8 LC_ALL=C.UTF-8 Rscript run.R ...")
 }
 
 if (!file.exists(file.path(root, "data", "model_dataset.rds"))) {
