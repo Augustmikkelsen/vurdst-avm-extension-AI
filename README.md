@@ -67,6 +67,8 @@ Environment variables:
 - `AVM_WORKERS` (default 4): folds fitted in parallel.
 - `AVM_FORMAT`: `html` (default) or `pdf`, which needs LaTeX.
 - `PAPER2_RUN_MODELS=TRUE`: also fits the Paper II land models (Sections 5–10).
+- `PAPER2_LEARNING_ALL=TRUE`: includes A4, A5 and A6 in the learning curve (slow).
+- `PAPER2_RUN_BUILDER_LOG=TRUE`: also fits the builder's models with a positive (log) land price. On the real data they do not converge, so they are off by default.
 - `PAPER2_RUN_TEMPORAL=TRUE`: adds temporal validation, which refits Paper I's GAM at each cut-off and is slow.
 
 **Requirements**

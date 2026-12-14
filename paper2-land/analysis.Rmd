@@ -98,7 +98,7 @@ spec_main <- list(house = "reference", lot_size = "actual", time = "sale")
 
 # Candidate spatial basis dimensions for lot models. The value is chosen by
 # cross-validation; 0 means no spatial smooth.
-k_lot_spatial_grid <- c(0, 25, 50, 100, 200, 400)
+k_lot_spatial_grid <- c(0, 25, 50, 100, 200, 400, 800, 1200)
 
 # Basis dimension of the land-price surface in the builder's model
 k_builder_spatial <- 500
@@ -106,8 +106,26 @@ k_builder_spatial <- 500
 # Lower price bound of the sample filter (DKK)
 price_floor <- 1e5
 
-# Spatial block size for spatial cross-validation (metres)
+# Spatial block size for spatial cross-validation (metres), and the block
+# sizes of the sensitivity check
 block_size_m <- 20000
+block_sizes_check_m <- c(10000, 40000)
+
+# Support-adaptive spatial correction: the lot-level spatial smooth is
+# multiplied by exp(-(d / d0)^2), where d is the distance to the nearest
+# training lot sale. Ranges d0 (metres) that are compared:
+support_ranges_m <- c(2500, 5000, 10000)
+
+# Learning curve: at each fraction, the spatial basis dimension is reselected
+# from k_lot_spatial_grid among the values with at least this many training
+# lot sales per basis function.
+min_lots_per_basis <- 10
+
+# Illustrative uniform grundskyld rate (per mille of 80% of the land value).
+# Actual rates vary by municipality; the equity table reports each decile's
+# share of the segment's total grundskyld, which does not depend on the rate.
+grundskyld_rate <- 0.0204
+grundskyld_base_share <- 0.8
 
 # Cut-offs for temporal forward validation (decimal years)
 temporal_cutoffs <- c(2019, 2020, 2021, 2022, 2023)
@@ -471,6 +489,10 @@ ev_property_sales <- cached("ev_property_sales", {
   out <- add_standard_values(dataset_property_sales_cv, list(house = "reference", lot_size = "actual", time = "T"))
   out %>% select(obs_id, starts_with("ev_s__"))
 })
+
+# For the stock the sale date is T_ref, so the main specification
+# (time = "sale") equals its time = "T" version, which is the one stored.
+spec_stock <- modifyList(spec_main, list(time = "T"))
 
 # Ensemble (geometric mean over the four property models)
 ensemble_ev <- function(data, spec) {
@@ -1043,7 +1065,7 @@ build_formula <- function(response, terms) {
 make_vacant_land_method <- function(k_spatial_lot, lot_terms = "floor_rest", name = "A1 Vacant land") {
   make_formula <- function(lots) build_formula("sales_price", list(term_spatial(k_spatial_lot), term_time(),
                                                                     terms_lot(lot_terms), terms_amenities(lots)))
-  list(name = name, needs_property_sales = FALSE, uses_ev_s = FALSE,
+  list(name = name, needs_property_sales = FALSE, uses_ev_s = FALSE, cache_tag = sprintf("k%d", k_spatial_lot),
        fit = function(lots, props = NULL) fit_bam(make_formula(lots), lots),
        predict = function(fit, data) predict_model(fit, data))
 }
@@ -1106,8 +1128,39 @@ make_gvk_method <- function(name,
                                                if (time_smooth) term_time(), terms_lot(lot_terms)))
 
   list(name = name, needs_property_sales = FALSE, uses_ev_s = TRUE, formula = formula,
+       cache_tag = if (k_spatial_lot > 0) sprintf("k%d", k_spatial_lot),
        fit = function(lots, props = NULL) fit_bam(formula, lots),
        predict = function(fit, data) predict_model(fit, data))
+}
+
+# Support-adaptive Generalized GVK.
+#
+# The same model as the Generalized GVK, but at prediction the lot-level
+# spatial smooth is multiplied by w(d) = exp(-(d / d0)^2), where d is the
+# distance to the nearest training lot sale. Where local lot sales exist, the
+# prediction equals the Generalized GVK; away from them, it reverts to the
+# segmented curve with time and lot terms. Because s(x, y) is centred over
+# the training lots, reverting to 0 means reverting to their average spatial
+# correction.
+make_support_adaptive_method <- function(name, k_spatial_lot, d0, lot_terms = "floor_rest") {
+  base <- make_gvk_method(name, form = "segmented", k_spatial_lot = k_spatial_lot,
+                          time_smooth = TRUE, lot_terms = lot_terms)
+  list(name = name, needs_property_sales = FALSE, uses_ev_s = TRUE, formula = base$formula,
+       cache_tag = sprintf("k%d_d%d", k_spatial_lot, round(d0)),
+       fit = function(lots, props = NULL) {
+         list(model = base$fit(lots),
+              train_xy = as.matrix(lots[, c("coordinate_east", "coordinate_north")]))
+       },
+       predict = function(fit, data) {
+         xy <- as.matrix(data[, c("coordinate_east", "coordinate_north")])
+         d <- as.numeric(knn(fit$train_xy, xy, k = 1)$nn.dists)
+         w <- exp(-(d / d0)^2)
+         terms <- predict(fit$model, newdata = align_factor_levels(data, fit$model), type = "terms")
+         is_spatial <- grepl("coordinate_east", colnames(terms))
+         spatial <- if (any(is_spatial)) terms[, is_spatial] else 0
+         link <- attr(terms, "constant") + rowSums(terms) - (1 - w) * spatial
+         as.numeric(exp(link))
+       })
 }
 
 # A7: Simplified GVK in the functional form of the Original GVK.
@@ -1120,7 +1173,11 @@ make_gvk_method <- function(name,
 # in EV_S with a fixed slope, so that land values are continuous and
 # continuously differentiable there. The constants are set in `original_form`.
 # Retransformation from the log scale uses exp() without a bias correction,
-# unless `smearing = TRUE`.
+# unless `smearing = TRUE`, in which case the curve is multiplied by Duan's
+# smearing factor mean(exp(residuals)). The factor is applied before the
+# threshold is located, so the extrapolation slope holds on the price scale
+# of the corrected curve. The smearing correction is our addition and not
+# part of the Original GVK.
 original_form <- list(k_curve = 8, k_area = 3,
                       bv0 = 1e6, evs0 = 2e6, inflation = 0.013,
                       extrapolation_slope = 0.7,
@@ -1143,7 +1200,7 @@ make_original_form_method <- function(name = "A7 Simplified GVK (Original form)"
   curve_at_reference <- function(fit, ev_s, ev_s_mean) {
     grid <- tibble(ev_s = ev_s, sales_date_numeric = T_ref,
                    floor_area = reference_values[["floor_area"]], rest_area = reference_values[["rest_area"]])
-    exp(predict_model(fit$model, add_bv(grid, ev_s_mean), type = "link"))
+    exp(predict_model(fit$model, add_bv(grid, ev_s_mean), type = "link")) * fit$smearing
   }
 
   list(name = name, needs_property_sales = FALSE, uses_ev_s = TRUE,
@@ -1169,10 +1226,10 @@ make_original_form_method <- function(name = "A7 Simplified GVK (Original form)"
          data <- add_bv(data, fit$ev_s_mean)
          terms <- predict(fit$model, newdata = data, type = "terms")
          area_effect <- exp(rowSums(terms[, grepl("floor_area|rest_area", colnames(terms)), drop = FALSE]))
-         curve <- exp(attr(terms, "constant") + terms[, grepl("ev_s_net", colnames(terms))])
+         curve <- exp(attr(terms, "constant") + terms[, grepl("ev_s_net", colnames(terms))]) * fit$smearing
          above <- data$ev_s > fit$threshold
          curve[above] <- fit$gv_threshold + constants$extrapolation_slope * (data$ev_s[above] - fit$threshold)
-         as.numeric(curve * area_effect * fit$smearing)
+         as.numeric(curve * area_effect)
        })
 }
 
@@ -1246,6 +1303,110 @@ make_builder_method <- function(include_lots, k_spatial_land = k_builder_spatial
          predict_model(fit, data)
        })
 }
+
+# A5/A6 with a positive land price (variant, opt-in).
+#
+# The additive builder's model above gives a non-positive land value to about
+# half of the stock, because nothing keeps the land-price surface positive.
+# Here the land price per m² is exp(g(x, y) + h_L(t)):
+#
+#   price = L * exp(g(x, y) + h_L(t)) + S * (beta_0 + beta_1 * A) + S * h_S(t)
+#
+# with lot size L, living space S and building age A at the sale date, so the
+# structure part is beta * (1 - delta * A) * S with a time effect. The model is
+# nonlinear in g and is estimated by penalized Gauss-Newton: each iteration is
+# an identity-link GAM in the linearisation around the current g0,
+#
+#   L e^g  ~  w (1 - g0) + w g,   w = L e^(g0),
+#
+# with the land surface as a smooth with the numeric `by` variable w and the
+# known part w (1 - g0) as an offset. Smoothing parameters are estimated in the
+# first `free_sp` iterations and then held fixed. Each step moves g by at most
+# `max_step` on the log scale (trust region), and a step that raises the
+# residual sum of squares is halved. The iterations stop when the land values
+# change by less than `tol` in total (sum of absolute changes relative to the
+# sum of land values). The land value at the date of the data is
+# L * exp(g + h_L(t)), which is always positive.
+#
+# In a test on real data (50,000 property sales of fold 1 and k = 200), the
+# iterations did not converge: g drifts toward -Inf in the areas where the
+# additive model gives negative land prices, so the positivity constraint
+# binds there and land values go to 0 instead of below it. The fit trace is
+# kept so that this can be reported.
+make_builder_log_method <- function(include_lots, k_spatial_land = k_builder_spatial,
+                                    max_iter = 60, tol = 1e-3, free_sp = 3, max_step = 0.5,
+                                    name = if (include_lots) "A6 Builder's model with lots (log land price)"
+                                           else "A5 Builder's model (log land price)") {
+  formula <- build_formula("sales_price", list(
+    "0", "offset(land_offset)",
+    sprintf("s(coordinate_east, coordinate_north, k = %d, by = w)", k_spatial_land),
+    sprintf("s(sales_date_numeric, k = %d, by = w, pc = %s)", k_other, T_ref),
+    "structure_size", "structure_age_size",
+    sprintf("s(sales_date_numeric, k = %d, by = structure_size, pc = %s)", k_other, T_ref)))
+
+  prepare <- function(data, has_structure) {
+    data$structure_size <- if (has_structure) data$living_space else 0
+    age <- if (has_structure) pmax(0, floor(data$sales_date_numeric) - data$year_built) else 0
+    data$structure_age_size <- age * data$structure_size
+    data
+  }
+
+  land_columns <- function(terms) grepl(":w$", colnames(terms))
+
+  list(name = name, needs_property_sales = TRUE, uses_ev_s = FALSE,
+       cache_tag = sprintf("k%d", k_spatial_land),
+       fit = function(lots, props) {
+         data <- prepare(props, TRUE)
+         if (include_lots) data <- bind_rows(data, prepare(lots, FALSE))
+
+         # Start: constant land price per m² from a linear fit
+         start <- lm(sales_price ~ 0 + lot_size + structure_size + structure_age_size, data = data)
+         g0 <- rep(log(max(coef(start)[["lot_size"]], 1)), nrow(data))
+
+         sp <- NULL
+         rss_old <- Inf
+         change <- Inf
+         trace <- tibble(iteration = integer(), change = numeric(), rss = numeric(), step = numeric(),
+                         g_min = numeric(), g_max = numeric())
+         for (iteration in seq_len(max_iter)) {
+           data$w <- data$lot_size * exp(g0)
+           data$land_offset <- data$w * (1 - g0)
+           fit <- bam(formula, data = data, family = gaussian(), method = "fREML", discrete = TRUE,
+                      sp = if (iteration > free_sp) sp else NULL)
+           if (iteration == free_sp) sp <- fit$sp
+           terms <- predict(fit, newdata = data, type = "terms")
+           g_new <- rowSums(terms[, land_columns(terms), drop = FALSE]) / data$w
+           structure <- rowSums(terms[, !land_columns(terms), drop = FALSE])
+           if (!all(is.finite(g_new))) stop(sprintf("%s: non-finite land surface in iteration %d.", name, iteration))
+
+           step <- min(1, max_step / max(abs(g_new - g0)))
+           repeat {
+             g_try <- g0 + step * (g_new - g0)
+             rss <- sum((data$sales_price - data$lot_size * exp(g_try) - structure)^2)
+             if (is.finite(rss) && (rss <= rss_old || step < 1 / 64)) break
+             step <- step / 2
+           }
+           change <- sum(data$lot_size * abs(exp(g_try) - exp(g0))) / sum(data$lot_size * exp(g0))
+           trace <- add_row(trace, iteration = iteration, change = change, rss = rss, step = step,
+                            g_min = min(g_try), g_max = max(g_try))
+           g0 <- g_try
+           rss_old <- rss
+           if (iteration > free_sp && change < tol) break
+         }
+         if (change >= tol) warning(sprintf("%s: Gauss-Newton did not converge in %d iterations (change %.4f).",
+                                            name, max_iter, change))
+         list(model = fit, trace = trace, converged = change < tol)
+       },
+       predict = function(fit, data) {
+         # With w = 1 the land terms are g(x, y) + h_L(t) on the log scale, at the
+         # date of the data: the sale date for lot sales, T_ref for the stock.
+         data <- prepare(data, FALSE)
+         data$w <- 1
+         data$land_offset <- 0
+         terms <- predict(fit$model, newdata = align_factor_levels(data, fit$model), type = "terms")
+         as.numeric(data$lot_size * exp(rowSums(terms[, land_columns(terms), drop = FALSE])))
+       })
+}
 ```
 
 
@@ -1257,9 +1418,9 @@ out because of the lot split; for methods that use them, the training property
 sales are the ones the property model was fitted on.
 
 - **Random:** the folds of Paper 1. Property model i is used for lot fold i.
-- **Spatial blocks:** lot sales are assigned to folds by 20 km blocks. Only
-  lot sales are held out, so the question is whether property sales can stand
-  in for missing local lot sales.
+- **Spatial blocks:** lot sales are assigned to folds by 20 km blocks (10 km
+  and 40 km as a sensitivity check). Only lot sales are held out, so the
+  question is whether property sales can stand in for missing local lot sales.
 - **Temporal forward:** train on lot sales before a cut-off, test on the
   following year. The property model is refitted on property sales before the
   cut-off.
@@ -1292,10 +1453,15 @@ performance_table <- function(predictions, by = c("scheme", "method")) {
   bind_rows(overall, segment)
 }
 
+# N is the number of positive predictions the metrics are computed on;
+# N_total and N_dropped report how many test lots there were and how many
+# were dropped because their prediction was not positive.
 metrics_safe <- function(data) {
   share_nonpositive <- mean(data$predicted <= 0)
   out <- metrics(data %>% filter(predicted > 0))
   out$share_nonpositive <- share_nonpositive
+  out$N_total <- nrow(data)
+  out$N_dropped <- sum(data$predicted <= 0)
   out
 }
 
@@ -1432,8 +1598,12 @@ run_split <- function(method, split, spec = spec_main) {
                             split_name = split$name, fold = split$fold))
 }
 
+# Results are cached under the scheme, the method name, the method's
+# `cache_tag` (e.g. its spatial basis dimension) and the EV_S specification.
+# A method whose definition changes must get a new name or tag.
 run_cv <- function(method, splits, scheme_name, spec = spec_main, keep_fits = FALSE) {
-  key <- paste("cv", scheme_name, gsub("[^A-Za-z0-9]+", "_", method$name), spec_label(spec), sep = "__")
+  key <- paste(c("cv", scheme_name, gsub("[^A-Za-z0-9]+", "_", method$name), method$cache_tag, spec_label(spec)),
+               collapse = "__")
   cached(key, {
     results <- map(splits, ~run_split(method, .x, spec))
     out <- list(predictions = bind_rows(map(results, "predictions")) %>%
@@ -1461,11 +1631,17 @@ cross-validation over `k_lot_spatial_grid`.
 
 splits_random <- scheme_random()
 
-k_selection <- map_dfr(k_lot_spatial_grid, function(k) {
+# Candidate methods named by their basis dimension (the name already
+# identifies the cached results, so no cache tag is needed).
+k_candidates <- function(k) {
   candidates <- list(make_vacant_land_method(k, name = sprintf("A1 k=%d", k)),
                      make_gvk_method(sprintf("A8 k=%d", k), form = "segmented", k_spatial_lot = k,
                                      time_smooth = TRUE, lot_terms = "floor_rest"))
-  map_dfr(candidates, function(m) {
+  map(candidates, function(m) { m$cache_tag <- NULL; m })
+}
+
+k_selection <- map_dfr(k_lot_spatial_grid, function(k) {
+  map_dfr(k_candidates(k), function(m) {
     run_cv(m, splits_random, "random")$predictions %>%
       metrics_safe() %>%
       mutate(method = m$name, k = k, family = substr(m$name, 1, 2))
@@ -1489,12 +1665,21 @@ plot_k_selection
 
 ```{r Experiment A, eval=run_models}
 
+# A7s is A7 with Duan's smearing retransformation (our addition). A5 and A6
+# are the additive builder's models; they give non-positive land values to a
+# large part of the stock and are reported as such, but are left out of
+# sigma_method. The positive-land-price variant (A5l, A6l) does not converge on
+# the real data (see Section 5) and is run only with PAPER2_RUN_BUILDER_LOG=TRUE.
+run_builder_log <- as.logical(Sys.getenv("PAPER2_RUN_BUILDER_LOG", "FALSE"))
+
 methods_core <- list(
   A1 = make_vacant_land_method(k_selected[["A1"]]),
   A4 = make_combined_method(),
   A5 = make_builder_method(include_lots = FALSE),
   A6 = make_builder_method(include_lots = TRUE),
   A7 = make_original_form_method(),
+  A7s = make_original_form_method("A7s Simplified GVK (Original form) with smearing",
+                                  constants = modifyList(original_form, list(smearing = TRUE))),
   A8 = make_gvk_method("A8 Generalized GVK", form = "segmented", k_spatial_lot = k_selected[["A8"]],
                        time_smooth = TRUE, lot_terms = "floor_rest")
 )
@@ -1505,6 +1690,28 @@ predictions_A <- bind_rows(map(cv_A, "predictions"))
 performance_A <- performance_table(predictions_A)
 performance_A
 save_table(performance_A, "expA_performance_random")
+
+# Builder's models with a positive land price (opt-in): performance, share of
+# lots with a land price below 10 DKK per m², and the Gauss-Newton trace
+if (run_builder_log) {
+  methods_builder_log <- list(A5l = make_builder_log_method(include_lots = FALSE),
+                              A6l = make_builder_log_method(include_lots = TRUE))
+  cv_builder_log <- map(methods_builder_log, ~run_cv(.x, splits_random, "random", keep_fits = TRUE))
+  predictions_builder_log <- bind_rows(map(cv_builder_log, "predictions"))
+  performance_builder_log <- performance_table(predictions_builder_log) %>%
+                             left_join(predictions_builder_log %>%
+                                         left_join(dataset_lot_sales_cv %>% select(obs_id, lot_size), by = "obs_id") %>%
+                                         group_by(method) %>%
+                                         summarise(share_below_10_per_m2 = mean(predicted / lot_size < 10), .groups = "drop"),
+                                       by = "method")
+  performance_builder_log
+  save_table(performance_builder_log, "expA_performance_builder_log")
+
+  builder_trace <- imap_dfr(cv_builder_log, function(cv, key) {
+    imap_dfr(cv$fits, ~.x$trace %>% mutate(method = methods_builder_log[[key]]$name, fold = .y, converged = .x$converged))
+  })
+  save_table(builder_trace, "expA_builder_log_trace")
+}
 ```
 
 
@@ -1555,8 +1762,13 @@ save_table(performance_B, "expB_performance")
 
 ### Ladder figure
 
-The fitted curves of steps 1 to 3 on the scale of EV_S, using fold 1, with the
-implied standard building value EV_S − GV dashed.
+The fitted curves of steps 1 to 4 on the scale of EV_S, using fold 1, with the
+implied standard building value EV_S − GV dashed. The curves are drawn over
+the range of the valuation stock (up to the 99th percentile of EV_S in the
+segment with the highest values), not only over the lot sales; the dotted
+vertical line is the 99th percentile of EV_S among the training lot sales,
+so everything to its right is extrapolation. Step 4 has one curve per
+municipality type, so it is drawn in a separate panel per segment.
 
 ```{r Ladder figure, eval=run_models}
 
@@ -1566,29 +1778,56 @@ lots_fold1 <- prepare_lot_data(dataset_lot_sales_cv, models_gam2$Model1, spec_ma
 ladder_methods <- list(`Step 1` = make_gvk_method("B Step 1", form = "unit"),
                        `Step 2` = make_gvk_method("B Step 2", form = "linear"),
                        `Step 2b` = make_gvk_method("B Step 2b", form = "loglinear"),
-                       `Step 3` = make_gvk_method("B Step 3", form = "smooth"))
+                       `Step 3` = make_gvk_method("B Step 3", form = "smooth"),
+                       `Step 4` = make_gvk_method("B Step 4", form = "segmented"))
 
-ev_range <- quantile(lots_fold1$ev_s, c(0.01, 0.99))
-curve_grid <- tibble(ev_s = exp(seq(log(ev_range[1]), log(ev_range[2]), length.out = 200)),
-                     log_ev_s = log(ev_s))
+# EV_S of the stock under the main specification with property model 1
+stock_ev_fold1 <- dataset_properties %>% select(obs_id, municipality_type) %>%
+                  left_join(ev_stock %>% select(obs_id, ev_s = all_of(ev_column(spec_stock, 1))), by = "obs_id")
+
+stock_p99 <- stock_ev_fold1 %>% group_by(municipality_type) %>% summarise(p99 = quantile(ev_s, 0.99), .groups = "drop")
+ev_range <- c(min(quantile(lots_fold1$ev_s, 0.01), quantile(stock_ev_fold1$ev_s, 0.01)), max(stock_p99$p99))
+lot_support <- quantile(lots_fold1$ev_s, 0.99)
+
+curve_grid <- expand_grid(ev_s = exp(seq(log(ev_range[1]), log(ev_range[2]), length.out = 300)),
+                          municipality_type = factor(municipality_type_levels, levels = municipality_type_levels)) %>%
+              mutate(log_ev_s = log(ev_s))
 
 ladder_curves <- imap_dfr(ladder_methods, function(m, step) {
   fit <- m$fit(lots_fold1)
   curve_grid %>% mutate(step = step, land_value = m$predict(fit, curve_grid),
                         building_value = ev_s - land_value)
 })
+save_table(ladder_curves, "expB_ladder_curves")
 
-plot_ladder <- ggplot(ladder_curves, aes(ev_s / 1e6, colour = step)) +
+# Pooled steps (identical across segments) in one panel, Step 4 by segment
+plot_ladder <- ggplot(ladder_curves %>% filter(step != "Step 4", municipality_type == municipality_type_levels[1]),
+                      aes(ev_s / 1e6, colour = step)) +
                geom_point(data = lots_fold1, aes(ev_s / 1e6, sales_price / 1e6), inherit.aes = FALSE,
                           alpha = 0.1, size = 0.4) +
                geom_line(aes(y = land_value / 1e6)) +
                geom_line(aes(y = building_value / 1e6), linetype = "dashed") +
+               geom_vline(xintercept = lot_support / 1e6, linetype = "dotted") +
                labs(x = expression(EV[S]~"[million DKK]"), y = "Land value (solid) and implied building value (dashed) [million DKK]",
-                    colour = NULL) +
+                    colour = NULL, title = "Steps 1 to 3 (pooled)") +
                theme_minimal()
 
+plot_ladder_segmented <- ggplot(ladder_curves %>% filter(step %in% c("Step 3", "Step 4")),
+                                aes(ev_s / 1e6, colour = step)) +
+                         geom_point(data = lots_fold1, aes(ev_s / 1e6, sales_price / 1e6), inherit.aes = FALSE,
+                                    alpha = 0.1, size = 0.4) +
+                         geom_line(aes(y = land_value / 1e6)) +
+                         geom_vline(data = stock_p99, aes(xintercept = p99 / 1e6), linetype = "dashed", colour = "grey40") +
+                         geom_vline(xintercept = lot_support / 1e6, linetype = "dotted") +
+                         facet_wrap(~municipality_type, scales = "free_y") +
+                         labs(x = expression(EV[S]~"[million DKK]"), y = "Land value [million DKK]", colour = NULL,
+                              title = "Step 4 (segmented) against Step 3; dashed: stock P99 in the segment") +
+                         theme_minimal()
+
 save_figure(plot_ladder, "expB_ladder", width = 8, height = 6)
+save_figure(plot_ladder_segmented, "expB_ladder_segmented", width = 12, height = 7)
 plot_ladder
+plot_ladder_segmented
 ```
 
 
@@ -1598,32 +1837,105 @@ plot_ladder
 
 methods_C <- methods_core
 
+# ------------------------------------------------------------------------------
 # Spatial block validation (lot sales held out, property sales kept)
-splits_spatial <- scheme_spatial()
-predictions_C_spatial <- bind_rows(map(methods_C, ~run_cv(.x, splits_spatial, "spatial")$predictions))
+# ------------------------------------------------------------------------------
 
-# Learning curve over the fraction of training lot sales.
+# The honest comparison under spatial holdout is the segmented curve with and
+# without the lot-level spatial correction, and the support-adaptive version
+# in which the correction fades out away from training lot sales.
+methods_spatial_extra <- c(
+  list(Step4 = make_gvk_method("B Step 4", form = "segmented"),
+       Step4_xy = make_gvk_method("B Step 4 + s(x, y)", form = "segmented", k_spatial_lot = k_selected[["A8"]])),
+  setNames(map(support_ranges_m, function(d0) {
+    make_support_adaptive_method(sprintf("A8a Support-adaptive GGVK (d0 = %g km)", d0 / 1000),
+                                 k_spatial_lot = k_selected[["A8"]], d0 = d0)
+  }), sprintf("A8a_%gkm", support_ranges_m / 1000))
+)
+
+splits_spatial <- scheme_spatial()
+predictions_C_spatial <- bind_rows(map(c(methods_C, methods_spatial_extra),
+                                       ~run_cv(.x, splits_spatial, "spatial")$predictions))
+
+# Under random folds the same extra methods give the in-sample reference
+methods_random_extra <- methods_spatial_extra[setdiff(names(methods_spatial_extra), "Step4")]
+predictions_C_random_extra <- bind_rows(map(methods_random_extra, ~run_cv(.x, splits_random, "random")$predictions))
+
+# Block-size check. The combined and builder's models (A4, A5, A6) are left
+# out because each costs hours per scheme.
+methods_block_check <- c(methods_C[c("A1", "A7", "A7s", "A8")], methods_spatial_extra)
+predictions_C_blocks <- map_dfr(block_sizes_check_m, function(b) {
+  scheme_name <- sprintf("spatial_%gkm", b / 1000)
+  splits <- scheme_spatial(block_size = b)
+  bind_rows(map(methods_block_check, ~run_cv(.x, splits, scheme_name)$predictions))
+})
+
+# Held-out lot sales per fold and segment, for each block size (with 20 km
+# blocks, nearly all lot sales in the Capital fall in few blocks)
+block_fold_counts <- map_dfr(c(block_size_m, block_sizes_check_m), function(b) {
+  dataset_lot_sales_cv %>%
+    mutate(fold = assign_spatial_folds(dataset_lot_sales_cv, b, N)) %>%
+    count(municipality_type, fold) %>%
+    mutate(block_size_km = b / 1000)
+})
+save_table(block_fold_counts, "expC_block_fold_counts")
+
+# ------------------------------------------------------------------------------
+# Learning curve over the fraction of training lot sales
+# ------------------------------------------------------------------------------
 #
 # Only lot sales are subsampled, so the methods that are also fitted on all
 # property sales (A4, A5, A6) cost as much at every fraction as in the full
 # fit. By default the learning curve therefore covers the methods that rely on
-# lot sales alone (A1, A7, A8); set PAPER2_LEARNING_ALL=TRUE to include all.
+# lot sales alone (A1, A7, A7s, A8); set PAPER2_LEARNING_ALL=TRUE to include all.
 # The full fraction is identical to random cross-validation, so its results
 # are reused from Experiment A instead of being refitted.
+#
+# A fixed spatial basis dimension chosen on all lot sales overfits small
+# subsamples (with k = 400 and about 600 training lots, A1's predictions
+# explode). At each fraction below 1, the basis dimension of A1 and A8 is
+# therefore reselected by validation LMAPE, as in Section 7, among the grid
+# values with at least `min_lots_per_basis` training lots per basis function.
 learning_all <- as.logical(Sys.getenv("PAPER2_LEARNING_ALL", "FALSE"))
-methods_learning <- if (learning_all) methods_C else methods_C[c("A1", "A7", "A8")]
-method_names_learning <- map_chr(methods_learning, "name")
+learning_keys <- if (learning_all) names(methods_C) else c("A1", "A7", "A7s", "A8")
+method_names_learning <- map_chr(methods_C[learning_keys], "name")
 
-predictions_C_learning <- map_dfr(learning_fractions, function(f) {
-  if (f == 1) {
-    return(predictions_A %>% filter(method %in% method_names_learning) %>% mutate(fraction = f))
-  }
+learning_runs <- map(learning_fractions[learning_fractions < 1], function(f) {
   splits <- scheme_random(fraction = f)
-  bind_rows(map(methods_learning, ~run_cv(.x, splits, sprintf("random_fraction_%.2f", f))$predictions)) %>%
-    mutate(fraction = f)
+  scheme_name <- sprintf("random_fraction_%.2f", f)
+  n_train <- min(map_int(splits, ~length(.x$train_ids)))
+  k_grid <- k_lot_spatial_grid[k_lot_spatial_grid <= n_train / min_lots_per_basis]
+
+  # k reselection for A1 and A8
+  k_runs <- map_dfr(k_grid, function(k) {
+    map_dfr(k_candidates(k), function(m) {
+      run_cv(m, splits, scheme_name)$predictions %>% mutate(k = k, family = substr(m$name, 1, 2))
+    })
+  })
+  k_table <- k_runs %>% group_by(family, k) %>% group_modify(~metrics_safe(.x)) %>% ungroup() %>%
+             mutate(fraction = f, n_train_min = n_train)
+  k_best <- k_table %>% group_by(family) %>% slice_min(LMAPE, n = 1, with_ties = FALSE) %>% ungroup()
+
+  selected <- k_runs %>% semi_join(k_best, by = c("family", "k")) %>%
+              mutate(method = methods_C[[family[1]]]$name, .by = family)
+  others <- bind_rows(map(methods_C[setdiff(learning_keys, c("A1", "A8"))],
+                          ~run_cv(.x, splits, scheme_name)$predictions))
+  list(predictions = bind_rows(selected %>% select(-family), others) %>% mutate(fraction = f),
+       k_table = k_table)
 })
 
+predictions_C_learning <- bind_rows(
+  map(learning_runs, "predictions"),
+  predictions_A %>% filter(method %in% method_names_learning) %>%
+    mutate(fraction = 1, k = case_when(method == methods_C$A1$name ~ k_selected[["A1"]],
+                                       method == methods_C$A8$name ~ k_selected[["A8"]]))
+)
+learning_k_selection <- bind_rows(map(learning_runs, "k_table"))
+save_table(learning_k_selection, "expC_learning_k_selection")
+
+# ------------------------------------------------------------------------------
 # Temporal forward validation (refits the property model at each cut-off)
+# ------------------------------------------------------------------------------
 predictions_C_temporal <- NULL
 if (run_temporal_cv) {
   splits_temporal <- scheme_temporal()
@@ -1632,13 +1944,24 @@ if (run_temporal_cv) {
 
 performance_C <- bind_rows(
   performance_table(predictions_A),
+  performance_table(predictions_C_random_extra),
   performance_table(predictions_C_spatial),
+  performance_table(predictions_C_blocks),
   if (!is.null(predictions_C_temporal)) performance_table(predictions_C_temporal)
 )
 performance_C
 save_table(performance_C, "expC_performance_by_scheme")
 
+# LMAPE by method, segment and scheme in wide form (the key table)
+performance_C_wide <- performance_C %>%
+                      select(scheme, method, municipality_type, LMAPE) %>%
+                      pivot_wider(names_from = scheme, values_from = LMAPE)
+performance_C_wide
+save_table(performance_C_wide, "expC_lmape_by_scheme_wide")
+
 performance_learning <- performance_table(predictions_C_learning, by = c("fraction", "method"))
+performance_learning <- performance_learning %>%
+                        left_join(predictions_C_learning %>% distinct(fraction, method, k), by = c("fraction", "method"))
 save_table(performance_learning, "expC_learning_curve")
 
 plot_learning <- performance_learning %>%
@@ -1650,6 +1973,17 @@ plot_learning <- performance_learning %>%
                  theme_minimal()
 save_figure(plot_learning, "expC_learning_curve", width = 8, height = 5)
 plot_learning
+
+plot_blocks <- performance_C %>%
+               filter(municipality_type == "All", grepl("^spatial", scheme)) %>%
+               mutate(block_size_km = if_else(scheme == "spatial", block_size_m / 1000,
+                                              as.numeric(sub("spatial_([0-9.]+)km", "\\1", scheme)))) %>%
+               ggplot(aes(block_size_km, LMAPE, colour = method)) +
+               geom_line() + geom_point() +
+               labs(x = "Spatial block size [km]", y = "Validation LMAPE (lot sales held out)", colour = NULL) +
+               theme_minimal()
+save_figure(plot_blocks, "expC_block_size", width = 8, height = 5)
+plot_blocks
 ```
 
 ### Standard-house sensitivity
@@ -1704,6 +2038,86 @@ sigma_standard
 save_table(sigma_standard, "expC_sigma_standard")
 ```
 
+### Where the segmented curve depends on the standard house
+
+Under the invariance proposition, Step 4 should give σ_standard ≈ 0. The
+largest values show where the proposition fails in practice: they are
+compared with the lot support of the property's segment (the share of
+training lot sales in the segment with a lower EV_S, under each standard
+house). A share near 0 or 1 means the curve is extrapolated.
+
+```{r Standard-house sensitivity location, eval=run_models}
+
+lots_sensitivity <- map_dfr(names(standard_houses), function(h) {
+  spec <- modifyList(spec_main, list(house = h))
+  prepare_lot_data(dataset_lot_sales_cv, models_gam2$Model1, spec) %>%
+    filter(validation_set != 1) %>%
+    transmute(house = h, municipality_type = as.character(municipality_type), ev_s)
+})
+
+# Share of the segment's training lot sales with an EV_S below `ev_s`
+support_position <- function(ev_s, segment, house_name) {
+  segment <- as.character(segment)
+  out <- rep(NA_real_, length(ev_s))
+  for (m in unique(segment)) {
+    ref <- sort(lots_sensitivity$ev_s[lots_sensitivity$house == house_name & lots_sensitivity$municipality_type == m])
+    idx <- segment == m
+    out[idx] <- findInterval(ev_s[idx], ref, left.open = TRUE) / length(ref)
+  }
+  out
+}
+
+step4_sigma <- sensitivity_stock %>%
+               filter(method == "Step 4 (segmented)") %>%
+               group_by(obs_id, municipality_type) %>%
+               summarise(sigma_standard = if (all(land_value > 0)) sd(log(land_value)) else NA_real_,
+                         .groups = "drop")
+
+# Distribution by segment
+step4_sigma_by_segment <- step4_sigma %>%
+                          group_by(municipality_type) %>%
+                          summarise(n = n(), median = median(sigma_standard, na.rm = TRUE),
+                                    p90 = quantile(sigma_standard, 0.9, na.rm = TRUE),
+                                    p99 = quantile(sigma_standard, 0.99, na.rm = TRUE),
+                                    max = max(sigma_standard, na.rm = TRUE),
+                                    share_above_0.1 = mean(sigma_standard > 0.1, na.rm = TRUE), .groups = "drop")
+step4_sigma_by_segment
+save_table(step4_sigma_by_segment, "expC_sigma_standard_step4_by_segment")
+
+# The 50 largest values, with EV_S and lot support under each standard house
+step4_top <- step4_sigma %>% slice_max(sigma_standard, n = 50, with_ties = FALSE)
+step4_top_detail <- map_dfr(names(standard_houses), function(h) {
+  spec <- modifyList(spec_main, list(house = h))
+  stock <- prepare_lot_data(stock_sample %>% filter(obs_id %in% step4_top$obs_id), models_gam2$Model1, spec)
+  tibble(obs_id = stock$obs_id, house = h, ev_s = stock$ev_s,
+         support_position = support_position(stock$ev_s, stock$municipality_type, h))
+}) %>%
+  left_join(sensitivity_stock %>% filter(method == "Step 4 (segmented)") %>% select(obs_id, house, land_value),
+            by = c("obs_id", "house")) %>%
+  left_join(step4_top %>% select(obs_id, municipality_type, sigma_standard), by = "obs_id") %>%
+  left_join(stock_sample %>% select(obs_id, lot_size, coordinate_east, coordinate_north), by = "obs_id") %>%
+  arrange(desc(sigma_standard), obs_id, house)
+save_table(step4_top_detail, "expC_sigma_standard_step4_top50")
+step4_top_detail %>% filter(obs_id == step4_top$obs_id[1])
+
+# sigma_standard against the position of the reference-house EV_S in the lot
+# support of the segment
+step4_position <- step4_sigma %>%
+                  left_join(stock_sample %>% select(obs_id) %>%
+                              mutate(ev_s = prepare_lot_data(stock_sample, models_gam2$Model1, spec_main)$ev_s),
+                            by = "obs_id") %>%
+                  mutate(support_position = support_position(ev_s, municipality_type, "reference"))
+
+plot_step4_sigma <- ggplot(step4_position, aes(support_position, sigma_standard)) +
+                    geom_point(alpha = 0.2, size = 0.5) +
+                    facet_wrap(~municipality_type) +
+                    labs(x = "Share of the segment's training lot sales with lower EV_S (reference house)",
+                         y = expression(sigma[standard]~"(Step 4)")) +
+                    theme_minimal()
+save_figure(plot_step4_sigma, "expC_sigma_standard_step4_location", width = 10, height = 6)
+plot_step4_sigma
+```
+
 
 # 10. Experiment D: the valuation stock
 
@@ -1717,27 +2131,50 @@ not combined.
 
 ```{r Experiment D, eval=run_models}
 
-stock_predictions <- cached("stock_predictions", {
+# The stock is prepared once per property model (EV_S is the expensive part)
+# and the predictions are cached per method and fold, so that a changed
+# method only recomputes its own predictions.
+stock_prepared <- function(i) {
+  cached(sprintf("stock_prepared__%s__Model%d", spec_label(spec_main), i),
+         prepare_lot_data(dataset_properties, models_gam2[[i]], spec_main))
+}
+
+stock_predictions <- map_dfr(seq_len(N), function(i) {
+  stock <- stock_prepared(i)
   imap_dfr(cv_A, function(cv, key) {
     method <- methods_core[[key]]
-    map_dfr(seq_len(N), function(i) {
-      stock <- prepare_lot_data(dataset_properties, models_gam2[[i]], spec_main)
-      land_value <- method$predict(cv$fits[[i]], stock)
-      tibble(obs_id = stock$obs_id, method = method$name, fold = i, land_value = land_value)
-    })
+    key_cache <- paste(c("stock", gsub("[^A-Za-z0-9]+", "_", method$name), method$cache_tag,
+                         spec_label(spec_main), sprintf("fold%d", i)), collapse = "__")
+    cached(key_cache, tibble(obs_id = stock$obs_id, method = method$name, fold = i,
+                             land_value = method$predict(cv$fits[[i]], stock)))
   })
 })
 
+# The spread is computed before the land value is overwritten by its summary.
 stock_summary <- stock_predictions %>%
                  group_by(obs_id, method) %>%
-                 summarise(land_value = if (all(land_value > 0)) geometric_mean(land_value) else mean(land_value),
-                           sigma_ensemble = if (all(land_value > 0)) sd(log(land_value)) else NA_real_,
+                 summarise(all_positive = all(land_value > 0),
+                           sigma_ensemble = if (all_positive) sd(log(land_value)) else NA_real_,
+                           land_value = if (all_positive) geometric_mean(land_value) else mean(land_value),
                            .groups = "drop")
 
-sigma_method <- stock_summary %>%
-                filter(land_value > 0) %>%
-                group_by(obs_id) %>%
-                summarise(sigma_method = sd(log(land_value)), n_methods = n(), .groups = "drop")
+# Spread across methods. The main version uses the methods that give positive
+# land values by construction and are fitted on lot sales: A1, A4, A7s and A8
+# (A7s rather than A7, so that A7's level bias does not enter; A7 and A7s
+# together would count the same curve twice). The second version adds the
+# builder's models.
+methods_sigma_main <- map_chr(methods_core[c("A1", "A4", "A7s", "A8")], "name")
+methods_sigma_builder <- c(methods_sigma_main, map_chr(methods_core[c("A5", "A6")], "name"))
+
+sigma_method_for <- function(method_names) {
+  stock_summary %>%
+    filter(method %in% method_names, land_value > 0) %>%
+    group_by(obs_id) %>%
+    summarise(sigma_method = sd(log(land_value)), n_methods = n(), .groups = "drop")
+}
+sigma_method <- sigma_method_for(methods_sigma_main)
+sigma_method_with_builder <- sigma_method_for(methods_sigma_builder) %>%
+                             rename(sigma_method_with_builder = sigma_method, n_methods_with_builder = n_methods)
 
 # Model-based standard error of the Generalized GVK (fold 1, link scale)
 a8_stock <- prepare_lot_data(dataset_properties, models_gam2$Model1, spec_main)
@@ -1775,12 +2212,22 @@ uncertainty_table <- stock_results %>%
                      select(obs_id, municipality_type, sigma_ensemble) %>%
                      left_join(sigma_gam_A8, by = "obs_id") %>%
                      left_join(sigma_method, by = "obs_id") %>%
+                     left_join(sigma_method_with_builder, by = "obs_id") %>%
                      group_by(municipality_type) %>%
-                     summarise(across(c(sigma_ensemble, sigma_gam, sigma_method),
+                     summarise(across(c(sigma_ensemble, sigma_gam, sigma_method, sigma_method_with_builder),
                                       list(median = ~median(.x, na.rm = TRUE), p90 = ~quantile(.x, 0.9, na.rm = TRUE))),
                                .groups = "drop")
 uncertainty_table
 save_table(uncertainty_table, "expD_uncertainty_components")
+
+# sigma_ensemble by method
+sigma_ensemble_table <- stock_results %>%
+                        group_by(method, municipality_type) %>%
+                        summarise(share_all_folds_positive = mean(all_positive),
+                                  median = median(sigma_ensemble, na.rm = TRUE),
+                                  p90 = quantile(sigma_ensemble, 0.9, na.rm = TRUE), .groups = "drop")
+sigma_ensemble_table
+save_table(sigma_ensemble_table, "expD_sigma_ensemble_by_method")
 
 saveRDS(stock_results, file.path(dir_out, "expD_stock_results.rds"))
 ```
@@ -1808,6 +2255,169 @@ plot_stock_maps <- stock_map(a8_results, land_value_per_m2, "Land value\n[DKK pe
 
 save_figure(plot_stock_maps, "expD_maps", width = 18, height = 7)
 plot_stock_maps
+```
+
+
+# 11. Split-sample IV curve and equity on the stock
+
+EV_S is itself an estimate. If its estimation error is independent of the
+lot price, the slope of the curve of log land value on log EV_S is attenuated
+toward zero: low-EV_S lots are valued too high and high-EV_S lots too low,
+which makes the land value, and the land tax, regressive. The four property
+models give four estimates of EV_S for each lot. EV_S from model k is
+instrumented by EV_S from model j ≠ k, separately in each municipality type,
+for all twelve ordered pairs, using the log-linear curve
+
+  log P = a_m + b_m log EV_S.
+
+The IV slope is the mean over the pairs. Models k and j share half of their
+training sales, so part of their estimation errors is common and is not
+removed by the instrument; the IV slope is therefore a lower bound on the
+correction for attenuation. The naive curve is the OLS fit on the ensemble
+EV_S (geometric mean over the four models). Both curves pass through the mean
+of the lot sales of the segment, so they differ only in slope; both use
+Duan's smearing factor for the retransformation.
+
+The equity comparison applies both curves to the valuation stock and reports,
+by decile of land value within each municipality type, the land value and the
+grundskyld under an illustrative uniform rate, and each decile's share of the
+segment's total grundskyld, which does not depend on the rate.
+
+```{r IV curve, eval=run_models}
+
+cols_main <- vapply(seq_len(N), function(i) ev_column(spec_main, i), character(1))
+
+iv_lots <- dataset_lot_sales_cv %>%
+           select(obs_id, sales_price, municipality_type) %>%
+           left_join(ev_lots %>% select(obs_id, all_of(cols_main)), by = "obs_id") %>%
+           mutate(municipality_type = as.character(municipality_type),
+                  y = log(sales_price),
+                  x_ensemble = rowMeans(log(as.matrix(across(all_of(cols_main))))))
+
+# Two-stage least squares with one regressor and one instrument
+fit_2sls <- function(y, x, z) {
+  first <- lm(x ~ z)
+  x_hat <- fitted(first)
+  second <- lm(y ~ x_hat)
+  b <- coef(second)
+  residual <- y - b[1] - b[2] * x
+  X_hat <- cbind(1, x_hat)
+  vcov <- sum(residual^2) / (length(y) - 2) * solve(crossprod(X_hat))
+  tibble(slope = b[[2]], se = sqrt(vcov[2, 2]),
+         first_stage_F = summary(first)$coefficients[2, "t value"]^2)
+}
+
+pairs <- expand_grid(k = seq_len(N), j = seq_len(N)) %>% filter(k != j)
+
+iv_pairs <- iv_lots %>%
+            group_by(municipality_type) %>%
+            group_modify(function(d, g) {
+              pmap_dfr(pairs, function(k, j) {
+                x <- log(d[[cols_main[k]]])
+                z <- log(d[[cols_main[j]]])
+                fit_2sls(d$y, x, z) %>%
+                  mutate(k = k, j = j, naive_slope_k = coef(lm(d$y ~ x))[[2]])
+              })
+            }) %>%
+            ungroup()
+save_table(iv_pairs, "expE_iv_pairs")
+
+iv_slopes <- iv_lots %>%
+             group_by(municipality_type) %>%
+             summarise(n = n(),
+                       naive_slope = coef(lm(y ~ x_ensemble))[[2]],
+                       naive_se = summary(lm(y ~ x_ensemble))$coefficients[2, "Std. Error"],
+                       .groups = "drop") %>%
+             left_join(iv_pairs %>% group_by(municipality_type) %>%
+                         summarise(iv_slope = mean(slope), iv_slope_min = min(slope), iv_slope_max = max(slope),
+                                   iv_se = mean(se), naive_slope_single_model = mean(naive_slope_k),
+                                   first_stage_F_min = min(first_stage_F), .groups = "drop"),
+                       by = "municipality_type") %>%
+             mutate(attenuation = naive_slope / iv_slope)
+iv_slopes
+save_table(iv_slopes, "expE_iv_slopes")
+
+# Curves through the segment mean, with Duan's smearing factor
+iv_curves <- iv_lots %>%
+             group_by(municipality_type) %>%
+             summarise(x_mean = mean(x_ensemble), y_mean = mean(y), .groups = "drop") %>%
+             left_join(iv_slopes %>% select(municipality_type, naive_slope, iv_slope), by = "municipality_type") %>%
+             pivot_longer(c(naive_slope, iv_slope), names_to = "curve", values_to = "slope") %>%
+             mutate(curve = if_else(curve == "naive_slope", "Naive", "IV"),
+                    intercept = y_mean - slope * x_mean)
+iv_curves <- iv_curves %>%
+             left_join(iv_lots %>% select(municipality_type, y, x_ensemble), by = "municipality_type",
+                       relationship = "many-to-many") %>%
+             group_by(municipality_type, curve, slope, intercept, x_mean, y_mean) %>%
+             summarise(smearing = mean(exp(y - intercept - slope * x_ensemble)), .groups = "drop")
+save_table(iv_curves, "expE_iv_curves")
+
+iv_grid <- iv_curves %>%
+           left_join(iv_lots %>% group_by(municipality_type) %>%
+                       summarise(x_lo = quantile(x_ensemble, 0.01), x_hi = quantile(x_ensemble, 0.99), .groups = "drop"),
+                     by = "municipality_type") %>%
+           mutate(x = map2(x_lo, x_hi, ~seq(.x, .y, length.out = 100))) %>%
+           unnest(x) %>%
+           mutate(land_value = exp(intercept + slope * x) * smearing)
+plot_iv <- ggplot(iv_lots, aes(exp(x_ensemble) / 1e6, sales_price / 1e6)) +
+           geom_point(alpha = 0.1, size = 0.4) +
+           geom_line(data = iv_grid, aes(exp(x) / 1e6, land_value / 1e6, colour = curve)) +
+           scale_x_log10() + scale_y_log10() +
+           facet_wrap(~municipality_type) +
+           labs(x = expression(EV[S]~"(ensemble) [million DKK]"), y = "Lot price [million DKK]", colour = NULL) +
+           theme_minimal()
+save_figure(plot_iv, "expE_iv_curves", width = 10, height = 7)
+plot_iv
+```
+
+```{r IV equity, eval=run_models}
+
+stock_cols <- vapply(seq_len(N), function(i) ev_column(spec_stock, i), character(1))
+
+equity_stock <- dataset_properties %>%
+                select(obs_id, municipality_type) %>%
+                left_join(ev_stock %>% select(obs_id, all_of(stock_cols)), by = "obs_id") %>%
+                mutate(municipality_type = as.character(municipality_type),
+                       x_ensemble = rowMeans(log(as.matrix(across(all_of(stock_cols)))))) %>%
+                select(obs_id, municipality_type, x_ensemble) %>%
+                left_join(iv_curves %>% select(municipality_type, curve, intercept, slope, smearing),
+                          by = "municipality_type", relationship = "many-to-many") %>%
+                mutate(land_value = exp(intercept + slope * x_ensemble) * smearing,
+                       grundskyld = grundskyld_rate * grundskyld_base_share * land_value) %>%
+                select(obs_id, municipality_type, curve, land_value, grundskyld) %>%
+                pivot_wider(names_from = curve, values_from = c(land_value, grundskyld))
+
+# Deciles of land value within each municipality type. Both curves are
+# increasing in EV_S, so the deciles are the same under either curve.
+equity_table <- equity_stock %>%
+                group_by(municipality_type) %>%
+                mutate(decile = ntile(land_value_Naive, 10)) %>%
+                group_by(municipality_type, decile) %>%
+                summarise(n = n(),
+                          median_land_value_naive = median(land_value_Naive),
+                          median_land_value_iv = median(land_value_IV),
+                          median_ratio_iv_naive = median(land_value_IV / land_value_Naive),
+                          mean_grundskyld_naive = mean(grundskyld_Naive),
+                          mean_grundskyld_iv = mean(grundskyld_IV),
+                          total_grundskyld_naive = sum(grundskyld_Naive),
+                          total_grundskyld_iv = sum(grundskyld_IV),
+                          .groups = "drop_last") %>%
+                mutate(share_of_grundskyld_naive = total_grundskyld_naive / sum(total_grundskyld_naive),
+                       share_of_grundskyld_iv = total_grundskyld_iv / sum(total_grundskyld_iv),
+                       share_change = share_of_grundskyld_iv - share_of_grundskyld_naive) %>%
+                ungroup()
+equity_table
+save_table(equity_table, "expE_equity_by_decile")
+
+plot_equity <- ggplot(equity_table, aes(decile, median_ratio_iv_naive, colour = municipality_type)) +
+               geom_hline(yintercept = 1, colour = "grey50") +
+               geom_line() + geom_point() +
+               scale_x_continuous(breaks = 1:10) +
+               labs(x = "Decile of land value within the municipality type",
+                    y = "Land value (and grundskyld), IV / naive", colour = NULL) +
+               theme_minimal()
+save_figure(plot_equity, "expE_equity_by_decile", width = 8, height = 5)
+plot_equity
 ```
 
 
