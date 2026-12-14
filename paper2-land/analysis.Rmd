@@ -98,7 +98,9 @@ spec_main <- list(house = "reference", lot_size = "actual", time = "sale")
 
 # Candidate spatial basis dimensions for lot models. The value is chosen by
 # cross-validation; 0 means no spatial smooth.
-k_lot_spatial_grid <- c(0, 25, 50, 100, 200, 400, 800, 1200)
+# Each step up is costly: on the real data, one fold of A1 took 6.5 minutes
+# at k = 400 and more than 45 minutes at k = 800. Add 1200 only if 800 wins.
+k_lot_spatial_grid <- c(0, 25, 50, 100, 200, 400, 600, 800)
 
 # Basis dimension of the land-price surface in the builder's model
 k_builder_spatial <- 500
@@ -1147,8 +1149,12 @@ make_support_adaptive_method <- function(name, k_spatial_lot, d0, lot_terms = "f
                           time_smooth = TRUE, lot_terms = lot_terms)
   list(name = name, needs_property_sales = FALSE, uses_ev_s = TRUE, formula = base$formula,
        cache_tag = sprintf("k%d_d%d", k_spatial_lot, round(d0)),
+       # The fit does not depend on d0, so it is cached on disk per training
+       # set and shared by the variants with different ranges.
        fit = function(lots, props = NULL) {
-         list(model = base$fit(lots),
+         key <- sprintf("fit__support_adaptive__k%d__%s__n%d__ids%.0f__evs%.6e", k_spatial_lot, lot_terms,
+                        nrow(lots), sum(as.numeric(lots$obs_id)), sum(lots$log_ev_s))
+         list(model = cached(key, base$fit(lots)),
               train_xy = as.matrix(lots[, c("coordinate_east", "coordinate_north")]))
        },
        predict = function(fit, data) {
@@ -2145,8 +2151,10 @@ stock_predictions <- map_dfr(seq_len(N), function(i) {
     method <- methods_core[[key]]
     key_cache <- paste(c("stock", gsub("[^A-Za-z0-9]+", "_", method$name), method$cache_tag,
                          spec_label(spec_main), sprintf("fold%d", i)), collapse = "__")
-    cached(key_cache, tibble(obs_id = stock$obs_id, method = method$name, fold = i,
-                             land_value = method$predict(cv$fits[[i]], stock)))
+    cached(key_cache, {
+      land_value <- method$predict(cv$fits[[i]], stock)
+      tibble(obs_id = stock$obs_id, method = method$name, fold = i, land_value = land_value)
+    })
   })
 })
 
