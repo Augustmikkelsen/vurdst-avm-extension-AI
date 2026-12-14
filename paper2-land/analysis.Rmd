@@ -1602,10 +1602,24 @@ methods_C <- methods_core
 splits_spatial <- scheme_spatial()
 predictions_C_spatial <- bind_rows(map(methods_C, ~run_cv(.x, splits_spatial, "spatial")$predictions))
 
-# Learning curve over the fraction of training lot sales
+# Learning curve over the fraction of training lot sales.
+#
+# Only lot sales are subsampled, so the methods that are also fitted on all
+# property sales (A4, A5, A6) cost as much at every fraction as in the full
+# fit. By default the learning curve therefore covers the methods that rely on
+# lot sales alone (A1, A7, A8); set PAPER2_LEARNING_ALL=TRUE to include all.
+# The full fraction is identical to random cross-validation, so its results
+# are reused from Experiment A instead of being refitted.
+learning_all <- as.logical(Sys.getenv("PAPER2_LEARNING_ALL", "FALSE"))
+methods_learning <- if (learning_all) methods_C else methods_C[c("A1", "A7", "A8")]
+method_names_learning <- map_chr(methods_learning, "name")
+
 predictions_C_learning <- map_dfr(learning_fractions, function(f) {
+  if (f == 1) {
+    return(predictions_A %>% filter(method %in% method_names_learning) %>% mutate(fraction = f))
+  }
   splits <- scheme_random(fraction = f)
-  bind_rows(map(methods_C, ~run_cv(.x, splits, sprintf("random_fraction_%.2f", f))$predictions)) %>%
+  bind_rows(map(methods_learning, ~run_cv(.x, splits, sprintf("random_fraction_%.2f", f))$predictions)) %>%
     mutate(fraction = f)
 })
 
