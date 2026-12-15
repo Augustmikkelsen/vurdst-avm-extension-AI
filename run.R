@@ -23,6 +23,9 @@
 #                       of the Paper 1 GAM needs a lot of memory; see README.
 #   AVM_FORMAT          "html" (default) or "pdf" (needs LaTeX).
 #   PAPER2_RUN_MODELS   "TRUE" to fit the Paper 2 land models (Sections 5-10).
+#   PAPER2_LEARNING_ALL "TRUE" to include A4, A5 and A6 in the learning curve.
+#   PAPER2_RUN_BUILDER_LOG "TRUE" to also fit the builder's models with a
+#                       positive land price (does not converge on the real data).
 #   PAPER2_RUN_TEMPORAL "TRUE" to also run temporal validation (refits Paper 1's
 #                       GAM at each cut-off; slow).
 # ------------------------------------------------------------------------------
