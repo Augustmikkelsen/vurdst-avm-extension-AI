@@ -163,7 +163,11 @@ cached <- function(key, expr) {
   path <- file.path(dir_cache, paste0(key, ".rds"))
   if (use_cache && file.exists(path)) return(readRDS(path))
   value <- force(expr)
-  saveRDS(value, path)
+  # Write to a temporary file first, so that an interrupted run cannot leave
+  # a truncated cache file behind.
+  tmp <- paste0(path, ".tmp")
+  saveRDS(value, tmp)
+  file.rename(tmp, path)
   value
 }
 
