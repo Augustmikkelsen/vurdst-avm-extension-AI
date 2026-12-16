@@ -2002,7 +2002,8 @@ predictions_C_spatial <- bind_rows(map(c(methods_C, methods_spatial_extra),
                                        ~run_cv(.x, splits_spatial, "spatial")$predictions))
 
 # Under random folds the same extra methods give the in-sample reference
-methods_random_extra <- methods_spatial_extra[setdiff(names(methods_spatial_extra), "Step4")]
+# (Step 4 is already cached from Experiment B and is not refitted)
+methods_random_extra <- methods_spatial_extra
 predictions_C_random_extra <- bind_rows(map(methods_random_extra, ~run_cv(.x, splits_random, "random")$predictions))
 
 # Block-size check. The combined and builder's models (A4, A5, A6) are left
@@ -2146,12 +2147,18 @@ predictions_C_all <- map_dfr(split(predictions_C_all, predictions_C_all$scheme),
   add_train_distance(p, splits_by_scheme[[p$scheme[1]]])
 })
 
-# PM20 by distance band, pooled over all schemes (the distance, not the
-# scheme, is what matters for the stock), and per scheme
+# PM20 by distance band, pooled over the random, block and buffer schemes (the
+# distance, not the scheme, is what matters for the stock), and per scheme.
+# The pooled version uses only the methods that were run in every pooled
+# scheme, so that all methods are compared on the same held-out lots.
 predictions_C_all <- predictions_C_all %>%
                      mutate(distance_band = cut(dist_train_km, distance_bands_km, right = FALSE))
+pooled_schemes <- setdiff(unique(predictions_C_all$scheme), "temporal")
+pooled_methods <- predictions_C_all %>% filter(scheme %in% pooled_schemes) %>% distinct(scheme, method) %>%
+                  count(method) %>% filter(n == length(pooled_schemes)) %>% pull(method)
 performance_by_distance <- bind_rows(
-  predictions_C_all %>% group_by(method, distance_band) %>%
+  predictions_C_all %>% filter(scheme %in% pooled_schemes, method %in% pooled_methods) %>%
+    group_by(method, distance_band) %>%
     group_modify(~metrics_safe(.x)) %>% ungroup() %>% mutate(scheme = "All schemes"),
   predictions_C_all %>% group_by(scheme, method, distance_band) %>%
     group_modify(~metrics_safe(.x)) %>% ungroup()
@@ -2166,14 +2173,16 @@ stock_distance_shares <- tibble(dist_km = as.numeric(knn(coords(dataset_lot_sale
                          count(distance_band) %>% mutate(stock_share = n / sum(n)) %>% select(-n)
 save_table(stock_distance_shares, "expC_stock_distance_shares")
 
+# Per scheme and pooled ("All schemes"). A band without held-out lots in a
+# scheme is left out and the remaining stock shares are renormalized; the
+# number of such bands is reported.
 relevant_pm20 <- performance_by_distance %>%
-                 filter(scheme == "All schemes") %>%
                  left_join(stock_distance_shares, by = "distance_band") %>%
-                 group_by(method) %>%
+                 group_by(scheme, method) %>%
                  summarise(relevant_PM20 = sum(stock_share * PM20, na.rm = TRUE) / sum(stock_share[!is.na(PM20)]),
-                           bands_missing = sum(is.na(PM20)), .groups = "drop") %>%
-                 arrange(desc(relevant_PM20))
-relevant_pm20
+                           bands_missing = length(distance_bands_km) - 1 - sum(!is.na(PM20)), .groups = "drop") %>%
+                 arrange(scheme, desc(relevant_PM20))
+relevant_pm20 %>% filter(scheme == "All schemes")
 save_table(relevant_pm20, "expC_relevant_pm20")
 
 plot_distance <- performance_by_distance %>%
