@@ -1966,6 +1966,105 @@ plot_ladder
 plot_ladder_segmented
 ```
 
+### Same house, larger lot: what the lot-size reading implies for the building
+
+The implied value of the standard building is BV_S = EV_S − GV, with EV_S on
+the actual lot. Two identical houses at the same location on lots of
+different size have the same implied building value if and only if the lot
+market values an extra m² as the property market does, ΔGV = ΔEV_S. A rising
+BV_S means that the curve attributes part of the property market's lot-size
+premium to the building. Under the residual reading (actual lot in EV_S, no
+lot terms) dGV/dA = f'(EV_S) dEV_S/dA, so the two agree only where f' = 1;
+under the compression reading (reference lot in EV_S plus s(lot size)) the lot
+market prices lot size on its own; the floor/rest-area and Generalized forms
+are corrections on top of the residual reading.
+
+For one representative lot per municipality type (the training lot with the
+median EV_S in the segment, fold 1), lot size is varied over the 5th to 95th
+percentile of the segment's lot sales, at T_ref and with coverage and location
+fixed. The figure shows BV_S and the table the marginal values dEV_S/dA and
+dGV/dA at the quartiles of lot size.
+
+```{r Same house larger lot, eval=run_models}
+
+lot_size_variants <- list(
+  `(a) Residual: actual lot, no lot terms` = list(label = "Step 4: segmented", spec = spec_main),
+  `(b) Compression: reference lot + s(lot size)` = list(label = "Reference lot + s(lot size)", spec = spec_reference_lot),
+  `(c1) Actual lot + s(lot size)` = list(label = "Actual lot + s(lot size)", spec = spec_main),
+  `(c2) Actual lot + floor and rest area` = list(label = "Floor and rest area", spec = spec_main),
+  `Generalized GVK` = list(label = "Step 5: Generalized GVK", spec = spec_main)
+)
+variant_by_label <- setNames(variants_B, map_chr(variants_B, "variant"))
+
+lot_grid_size <- 200
+reference_lots <- lots_fold1 %>%
+                  group_by(municipality_type) %>%
+                  slice_min(abs(ev_s - median(ev_s)), n = 1, with_ties = FALSE) %>%
+                  ungroup()
+lot_range <- lots_fold1 %>% group_by(municipality_type) %>%
+             summarise(a_lo = quantile(lot_size, 0.05), a_hi = quantile(lot_size, 0.95), .groups = "drop")
+
+lot_grid <- reference_lots %>%
+            select(-lot_size, -floor_area, -rest_area) %>%
+            left_join(lot_range, by = "municipality_type") %>%
+            mutate(sales_date_numeric = T_ref) %>%
+            uncount(lot_grid_size, .id = "grid_point") %>%
+            mutate(lot_size = a_lo + (a_hi - a_lo) * (grid_point - 1) / (lot_grid_size - 1)) %>%
+            select(-a_lo, -a_hi) %>%
+            add_development_potential()
+
+# EV_S on the actual lot, the same for every variant
+ev_actual_grid <- standard_property_value(lot_grid, models_gam2$Model1, spec_main)
+
+same_house <- imap_dfr(lot_size_variants, function(v, name) {
+  m <- variant_by_label[[v$label]]$method
+  train <- prepare_lot_data(dataset_lot_sales_cv, models_gam2$Model1, v$spec) %>% filter(validation_set != 1)
+  fit <- m$fit(train)
+  grid <- prepare_lot_data(lot_grid, models_gam2$Model1, v$spec)
+  tibble(variant = name, municipality_type = lot_grid$municipality_type, lot_size = lot_grid$lot_size,
+         ev_s_actual = ev_actual_grid, land_value = m$predict(fit, grid)) %>%
+    mutate(building_value = ev_s_actual - land_value)
+})
+
+same_house <- same_house %>%
+              group_by(variant, municipality_type) %>% arrange(lot_size, .by_group = TRUE) %>%
+              mutate(dEV_dA = c(NA, diff(ev_s_actual) / diff(lot_size)),
+                     dGV_dA = c(NA, diff(land_value) / diff(lot_size)),
+                     curve_slope = dGV_dA / dEV_dA) %>%
+              ungroup()
+save_table(same_house, "expB_same_house_larger_lot")
+
+# Marginal values at the quartiles of the segment's lot sales, and the change
+# in BV_S from the 5th to the 95th percentile
+lot_quartiles <- lots_fold1 %>% group_by(municipality_type) %>%
+                 summarise(q25 = quantile(lot_size, 0.25), q50 = quantile(lot_size, 0.5), q75 = quantile(lot_size, 0.75),
+                           .groups = "drop") %>%
+                 pivot_longer(-municipality_type, names_to = "quantile", values_to = "lot_size_q")
+same_house_marginal <- same_house %>%
+                       inner_join(lot_quartiles, by = "municipality_type", relationship = "many-to-many") %>%
+                       group_by(variant, municipality_type, quantile) %>%
+                       slice_min(abs(lot_size - lot_size_q), n = 1, with_ties = FALSE) %>%
+                       ungroup() %>%
+                       select(variant, municipality_type, quantile, lot_size, dEV_dA, dGV_dA, curve_slope)
+same_house_change <- same_house %>% group_by(variant, municipality_type) %>%
+                     summarise(bv_at_p05 = first(building_value), bv_at_p95 = last(building_value),
+                               bv_change = bv_at_p95 - bv_at_p05, bv_change_rel = bv_change / bv_at_p05,
+                               .groups = "drop")
+same_house_marginal
+same_house_change
+save_table(same_house_marginal, "expB_same_house_marginal")
+save_table(same_house_change, "expB_same_house_bv_change")
+
+plot_same_house <- ggplot(same_house, aes(lot_size, building_value / 1e6, colour = variant)) +
+                   geom_line() +
+                   facet_wrap(~municipality_type, scales = "free") +
+                   labs(x = "Lot size [m²]", y = expression(BV[S] == EV[S] - GV~"[million DKK]"), colour = NULL,
+                        title = "Implied value of the same standard house on lots of different size (flat = markets agree)") +
+                   theme_minimal() + theme(legend.position = "bottom", legend.direction = "vertical")
+save_figure(plot_same_house, "expB_same_house_larger_lot", width = 12, height = 8)
+plot_same_house
+```
+
 
 # 9. Experiment C: validation and sensitivity
 
@@ -2147,6 +2246,60 @@ predictions_C_all <- map_dfr(split(predictions_C_all, predictions_C_all$scheme),
   add_train_distance(p, splits_by_scheme[[p$scheme[1]]])
 })
 
+# ------------------------------------------------------------------------------
+# Distance-weighted hybrid of the vacant-land model and the Generalized GVK
+# ------------------------------------------------------------------------------
+#
+#   log GV = w(d) log GV_A1 + (1 - w(d)) log GV_A8,   w(d) = exp(-d / lambda)
+#
+# with d the distance to the nearest training lot sale. lambda = 0 is A8 and
+# lambda = Inf is A1. Unlike the support-adaptive A8a, which only fades out
+# A8's own spatial smooth, the hybrid hands over to the vacant-land model where
+# local lot sales exist. lambda is cross-fitted: for each split it is the grid
+# value with the highest PM20 on the other splits of the same scheme, so the
+# hybrid's predictions stay out of sample. It needs no refitting.
+hybrid_lambda_grid_km <- c(0, 0.1, 0.2, 0.5, 1, 2, 5, 10, Inf)
+method_hybrid <- "A9 Hybrid of A1 and A8 by distance"
+
+hybrid_predict <- function(gv_a1, gv_a8, d_km, lambda) {
+  w <- if (lambda == 0) rep(0, length(d_km)) else if (is.infinite(lambda)) rep(1, length(d_km)) else exp(-d_km / lambda)
+  exp(w * log(gv_a1) + (1 - w) * log(gv_a8))
+}
+pm20_of <- function(pred, price) 100 * mean(abs(pred - price) / price <= 0.2)
+
+hybrid_runs <- map(split(predictions_C_all, predictions_C_all$scheme), function(p) {
+  wide <- p %>% filter(method %in% c(methods_C$A1$name, methods_C$A8$name)) %>%
+          select(obs_id, split_name, fold, scheme, spec, sales_price, municipality_type, dist_train_km, method, predicted) %>%
+          pivot_wider(names_from = method, values_from = predicted)
+  if (!all(c(methods_C$A1$name, methods_C$A8$name) %in% names(wide))) return(NULL)
+  wide <- wide %>% rename(gv_a1 = all_of(methods_C$A1$name), gv_a8 = all_of(methods_C$A8$name)) %>%
+          filter(gv_a1 > 0, gv_a8 > 0)
+  lambdas <- map_dfr(unique(wide$split_name), function(sp) {
+    other <- wide %>% filter(split_name != sp)
+    if (nrow(other) == 0) other <- wide   # a scheme with a single split: in-sample choice, flagged below
+    pm <- map_dbl(hybrid_lambda_grid_km, ~pm20_of(hybrid_predict(other$gv_a1, other$gv_a8, other$dist_train_km, .x), other$sales_price))
+    tibble(scheme = wide$scheme[1], split_name = sp, lambda_km = hybrid_lambda_grid_km[which.max(pm)],
+           cross_fitted = n_distinct(wide$split_name) > 1)
+  })
+  predictions <- wide %>% left_join(lambdas %>% select(split_name, lambda_km), by = "split_name") %>%
+                 group_by(lambda_km) %>%
+                 mutate(predicted = hybrid_predict(gv_a1, gv_a8, dist_train_km, lambda_km[1])) %>% ungroup() %>%
+                 transmute(obs_id, sales_price, municipality_type, predicted, split_name, fold,
+                           method = method_hybrid, scheme, spec, dist_train_km)
+  list(predictions = predictions, lambdas = lambdas)
+})
+hybrid_runs <- compact(hybrid_runs)
+predictions_hybrid <- bind_rows(map(hybrid_runs, "predictions"))
+hybrid_lambdas <- bind_rows(map(hybrid_runs, "lambdas"))
+save_table(hybrid_lambdas, "expC_hybrid_lambda")
+
+performance_hybrid <- performance_table(bind_rows(predictions_hybrid,
+                                                  predictions_C_all %>% filter(method %in% c(methods_C$A1$name, methods_C$A8$name))))
+performance_hybrid %>% filter(municipality_type == "All") %>% select(scheme, method, PM20, LMAPE, COD)
+save_table(performance_hybrid, "expC_hybrid_performance")
+
+predictions_C_all <- bind_rows(predictions_C_all, predictions_hybrid)
+
 # PM20 by distance band, pooled over the random, block and buffer schemes (the
 # distance, not the scheme, is what matters for the stock), and per scheme.
 # The pooled version uses only the methods that were run in every pooled
@@ -2189,7 +2342,7 @@ plot_distance <- performance_by_distance %>%
                  filter(scheme == "All schemes",
                         method %in% c(methods_C$A1$name, methods_C$A7s$name, methods_C$A8$name,
                                       methods_spatial_extra$Step4$name, methods_spatial_extra$A8a_5km$name,
-                                      methods_clamped$A8c$name)) %>%
+                                      methods_clamped$A8c$name, method_hybrid)) %>%
                  ggplot(aes(distance_band, PM20, colour = method, group = method)) +
                  geom_line() + geom_point() +
                  labs(x = "Distance to nearest training lot sale [km]", y = "PM20 (%)", colour = NULL) +
@@ -2242,6 +2395,59 @@ extreme_top <- extreme %>% group_by(scheme, method) %>% slice_max(abs_log_ratio,
                       lot_size, floor_area, rest_area, maximum_coverage_percentage, ends_with("_outside"),
                       coordinate_east, coordinate_north)
 save_table(extreme_top, "expC_extreme_predictions_top20")
+
+# ------------------------------------------------------------------------------
+# Vertical equity on the held-out lot sales
+# ------------------------------------------------------------------------------
+#
+# Sorting by the observed price exaggerates regressivity: noise in the sale
+# price puts low-priced lots in the bottom deciles and pulls their ratios up
+# (regression to the mean; McMillen and Singh). Sorting by the assessed value
+# is robust to that noise. Both are shown, with the calibration slope of
+# log(price) on log(assessed): 1 means that the expected price is proportional
+# to the assessed value, above 1 that high values are under-assessed relative to
+# low ones (regressive), below 1 the opposite.
+equity_schemes <- intersect(c("random", "spatial", "buffer_2km", "temporal"), unique(predictions_C_all$scheme))
+equity_methods <- c(map_chr(methods_C[c("A1", "A4", "A7s", "A8")], "name"),
+                    methods_spatial_extra$Step4$name, methods_spatial_extra$A8a_5km$name, method_hybrid)
+
+equity_predictions <- predictions_C_all %>%
+                      filter(scheme %in% equity_schemes, method %in% equity_methods, predicted > 0) %>%
+                      mutate(ratio = predicted / sales_price)
+
+equity_deciles <- bind_rows(
+  equity_predictions %>% group_by(scheme, method) %>% mutate(decile = ntile(sales_price, 10)) %>%
+    group_by(scheme, method, decile) %>%
+    summarise(n = n(), median_ratio = median(ratio), .groups = "drop") %>% mutate(sorted_by = "Observed price"),
+  equity_predictions %>% group_by(scheme, method) %>% mutate(decile = ntile(predicted, 10)) %>%
+    group_by(scheme, method, decile) %>%
+    summarise(n = n(), median_ratio = median(ratio), .groups = "drop") %>% mutate(sorted_by = "Assessed value")
+)
+save_table(equity_deciles, "expC_vertical_equity_deciles")
+
+calibration_slopes <- equity_predictions %>%
+                      group_by(scheme, method) %>%
+                      group_modify(function(d, key) {
+                        fit <- lm(log(sales_price) ~ log(predicted), data = d)
+                        ci <- confint(fit)[2, ]
+                        tibble(n = nrow(d), calibration_slope = coef(fit)[[2]], ci_low = ci[[1]], ci_high = ci[[2]],
+                               PRD = mean(d$ratio) / (sum(d$predicted) / sum(d$sales_price)))
+                      }) %>% ungroup()
+calibration_slopes
+save_table(calibration_slopes, "expC_calibration_slope")
+
+plot_equity_deciles <- equity_deciles %>%
+                       filter(scheme %in% c("random", "spatial")) %>%
+                       mutate(sorted_by = factor(sorted_by, levels = c("Observed price", "Assessed value"))) %>%
+                       ggplot(aes(decile, median_ratio, colour = method)) +
+                       geom_hline(yintercept = 1, linetype = "dashed") +
+                       geom_line() + geom_point(size = 1) +
+                       scale_x_continuous(breaks = 1:10) +
+                       facet_grid(scheme ~ sorted_by) +
+                       labs(x = "Decile", y = "Median assessment ratio (held-out lot sales)", colour = NULL) +
+                       theme_minimal() + theme(legend.position = "bottom", legend.direction = "vertical")
+save_figure(plot_equity_deciles, "expC_vertical_equity_deciles", width = 11, height = 9)
+plot_equity_deciles
 
 # LMAPE by method, segment and scheme in wide form (the key table)
 performance_C_wide <- performance_C %>%
