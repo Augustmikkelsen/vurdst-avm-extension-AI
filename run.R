@@ -6,6 +6,7 @@
 #   Rscript run.R                       # = paper1-models paper2
 #   Rscript run.R paper1-models         # fit Paper 1's property models only
 #   Rscript run.R paper2                # knit Paper 2 (needs the Paper 1 models)
+#   Rscript run.R paper2-all            # knit Paper 2 with all land models and checks
 #   Rscript run.R paper1                # knit the full Paper 1 notebook (slow)
 #   Rscript run.R paper1-models paper2 --force   # refit even if models exist
 #
@@ -17,6 +18,11 @@
 #   paper1         Knits paper1-gam/analysis.Rmd in full (all three model sets,
 #                  figures, diagnostics and the basis-dimension study).
 #   paper2         Knits paper2-land/analysis.Rmd to output/paper2/.
+#   paper2-all     The same, with PAPER2_RUN_MODELS, PAPER2_RUN_TEMPORAL,
+#                  PAPER2_RUN_BUFFER and PAPER2_LEARNING_ALL set to TRUE (very
+#                  slow; cached results from earlier runs are reused). The
+#                  builder's models with a log land price stay off, because they
+#                  do not converge on the real data.
 #
 # Environment variables
 #   AVM_WORKERS         Number of folds fitted in parallel (default 4). Each fold
@@ -28,6 +34,7 @@
 #                       positive land price (does not converge on the real data).
 #   PAPER2_RUN_TEMPORAL "TRUE" to also run temporal validation (refits Paper 1's
 #                       GAM at each cut-off; slow).
+#   PAPER2_RUN_BUFFER   "TRUE" to also run buffer validation (slow).
 # ------------------------------------------------------------------------------
 
 args <- commandArgs(trailingOnly = TRUE)
@@ -35,7 +42,7 @@ force <- "--force" %in% args
 targets <- setdiff(args, "--force")
 if (length(targets) == 0) targets <- c("paper1-models", "paper2")
 
-valid <- c("paper1-models", "paper1", "paper2")
+valid <- c("paper1-models", "paper1", "paper2", "paper2-all")
 if (!all(targets %in% valid)) stop("Unknown target(s): ", paste(setdiff(targets, valid), collapse = ", "),
                                    ". Valid targets: ", paste(valid, collapse = ", "))
 
@@ -130,9 +137,14 @@ for (target in targets) {
   switch(target,
          "paper1-models" = fit_paper1_models(),
          "paper1" = knit_notebook("paper1-gam/analysis.Rmd", "paper1"),
-         "paper2" = {
+         "paper2" = ,
+         "paper2-all" = {
            if (!file.exists(file.path(root, "output", "paper1", "saved_files", "models_gam2.rds"))) {
              stop("Paper 2 needs output/paper1/saved_files/models_gam2.rds. Run the paper1-models target first.")
+           }
+           if (target == "paper2-all") {
+             Sys.setenv(PAPER2_RUN_MODELS = "TRUE", PAPER2_RUN_TEMPORAL = "TRUE",
+                        PAPER2_RUN_BUFFER = "TRUE", PAPER2_LEARNING_ALL = "TRUE")
            }
            knit_notebook("paper2-land/analysis.Rmd", "paper2")
          })
