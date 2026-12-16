@@ -99,8 +99,10 @@ spec_main <- list(house = "reference", lot_size = "actual", time = "sale")
 # Candidate spatial basis dimensions for lot models. The value is chosen by
 # cross-validation; 0 means no spatial smooth.
 # Each step up is costly: on the real data, one fold of A1 took 6.5 minutes
-# at k = 400 and more than 45 minutes at k = 800. Add 1200 only if 800 wins.
-k_lot_spatial_grid <- c(0, 25, 50, 100, 200, 400, 600, 800)
+# at k = 400 and more than 45 minutes at k = 800. 800 won on the real data
+# for both A1 and A8, so 1200 is now in the grid; if 1200 also wins, the
+# k selection chunk warns and writes expA_k_at_grid_edge.csv.
+k_lot_spatial_grid <- c(0, 25, 50, 100, 200, 400, 600, 800, 1200)
 
 # Basis dimension of the land-price surface in the builder's model
 k_builder_spatial <- 500
@@ -129,6 +131,23 @@ min_lots_per_basis <- 10
 grundskyld_rate <- 0.0204
 grundskyld_base_share <- 0.8
 
+# Balanced spatial blocks: blocks are assigned to folds greedily so that each
+# municipality type is split as evenly as possible across folds (with random
+# block assignment, the Capital had 4 and 7 held-out lots in two of the folds
+# at 20 km). Run as an extra scheme next to the random block assignment.
+block_size_balanced_m <- 20000
+
+# Buffer validation: in each round, `buffer_n_test` lot sales are drawn as test
+# lots, and every other lot sale within `r` metres of a test lot is removed
+# from training. The same test lots are used for every radius in a round.
+buffer_radii_m <- c(1000, 2000, 5000)
+buffer_rounds <- 4
+buffer_n_test <- 200
+
+# Distance bands (km) to the nearest training lot sale, used to decompose PM20
+# and to weight it by the stock's distance to the nearest lot sale
+distance_bands_km <- c(0, 0.5, 1, 2, 5, Inf)
+
 # Cut-offs for temporal forward validation (decimal years)
 temporal_cutoffs <- c(2019, 2020, 2021, 2022, 2023)
 
@@ -137,9 +156,11 @@ learning_fractions <- c(0.1, 0.25, 0.5, 0.75, 1)
 min_lots_per_segment <- 50  # floor on training lots per municipality type in the learning curve
 
 # Switches
-# Both default to FALSE; run.R sets them through environment variables.
+# All default to FALSE; run.R sets them through environment variables
+# (`Rscript run.R paper2-all` sets all of them except the builder log variant).
 run_models      <- as.logical(Sys.getenv("PAPER2_RUN_MODELS", "FALSE"))    # fit land models (Sections 5-10)
 run_temporal_cv <- as.logical(Sys.getenv("PAPER2_RUN_TEMPORAL", "FALSE"))  # refit the property model at each temporal cut-off (slow)
+run_buffer_cv   <- as.logical(Sys.getenv("PAPER2_RUN_BUFFER", "FALSE"))    # buffer validation (slow: refits the spatial lot models per round and radius)
 use_cache       <- TRUE   # reuse cached results in saved_files_v2/cache
 
 # Optional input files. They are used only if they exist.
@@ -1173,6 +1194,29 @@ make_support_adaptive_method <- function(name, k_spatial_lot, d0, lot_terms = "f
        })
 }
 
+# Clamped variant of any method: at prediction, the continuous lot variables
+# (floor and rest area, lot size, coverage, divisions) are clamped to the range
+# of the training lot sales. Under spatial holdout a test block can contain lots
+# far outside the training range; with a log link, the lot-term smooths are
+# then extrapolated linearly on the log scale and single predictions explode.
+# The curve in EV_S is not clamped. The wrapped fit is cached separately by name.
+clamp_variables <- c("floor_area", "rest_area", "lot_size", "maximum_coverage_percentage", "number_of_divisions")
+
+make_clamped_method <- function(method, name = paste(method$name, "(clamped lot terms)")) {
+  out <- method
+  out$name <- name
+  out$fit <- function(lots, props = NULL) {
+    vars <- intersect(clamp_variables, names(lots))
+    list(inner = method$fit(lots, props),
+         ranges = map(setNames(vars, vars), ~range(lots[[.x]], na.rm = TRUE)))
+  }
+  out$predict <- function(fit, data) {
+    for (v in names(fit$ranges)) data[[v]] <- pmin(pmax(data[[v]], fit$ranges[[v]][1]), fit$ranges[[v]][2])
+    method$predict(fit$inner, data)
+  }
+  out
+}
+
 # A7: Simplified GVK in the functional form of the Original GVK.
 #
 #   log GV ~ s(EV_S - BV(t), k = 8) + s(floor area, k = 3) + s(rest area, k = 3),
@@ -1450,7 +1494,23 @@ metrics <- function(data) {
          COD = 100 * mean(abs(ratio - median_ratio)) / median_ratio,
          PRD = mean(ratio) / (sum(data$predicted) / sum(data$sales_price)),
          median_ratio = median_ratio,
-         share_nonpositive = mean(data$predicted <= 0))
+         share_nonpositive = mean(data$predicted <= 0),
+         # Tails of the ratio distribution: a few exploding predictions inflate
+         # COD and MAPE while PM20 and LMAPE barely move
+         ratio_p01 = unname(quantile(ratio, 0.01)),
+         ratio_p99 = unname(quantile(ratio, 0.99)),
+         ratio_max = max(ratio),
+         share_ratio_above_5 = mean(ratio > 5),
+         share_ratio_below_0.2 = mean(ratio < 0.2),
+         # COD after IAAO outlier trimming (ratios outside 1.5 IQR of the quartiles)
+         COD_trimmed = cod_trimmed(ratio))
+}
+
+cod_trimmed <- function(ratio) {
+  q <- quantile(ratio, c(0.25, 0.75))
+  keep <- ratio >= q[[1]] - 1.5 * diff(q) & ratio <= q[[2]] + 1.5 * diff(q)
+  r <- ratio[keep]
+  100 * mean(abs(r - median(r))) / median(r)
 }
 
 # Metrics are computed on positive predictions; the share of non-positive
@@ -1491,8 +1551,34 @@ assign_spatial_folds <- function(lots, block_size, N, seed = 123) {
     pull(fold)
 }
 
+# Greedy balanced assignment: blocks are taken from the largest to the
+# smallest (ties in random order) and each goes to the fold where it least
+# increases the squared fold shares of the municipality types it contains.
+assign_spatial_folds_balanced <- function(lots, block_size, N, seed = 123) {
+  set.seed(seed)
+  lots <- lots %>% mutate(block = paste(floor(coordinate_east / block_size), floor(coordinate_north / block_size)))
+  counts <- lots %>% count(block, municipality_type) %>%
+            pivot_wider(names_from = municipality_type, values_from = n, values_fill = 0)
+  m <- as.matrix(counts[, -1])
+  totals <- colSums(m)
+  order_blocks <- order(-rowSums(m), runif(nrow(m)))
+  fold_counts <- matrix(0, N, ncol(m))
+  fold_of_block <- integer(nrow(m))
+  for (b in order_blocks) {
+    cost <- sapply(seq_len(N), function(f) sum(((fold_counts[f, ] + m[b, ]) / totals)^2))
+    f <- which.min(cost)
+    fold_of_block[b] <- f
+    fold_counts[f, ] <- fold_counts[f, ] + m[b, ]
+  }
+  unname(setNames(fold_of_block, counts$block)[lots$block])
+}
+
 set.seed(123)
 lot_random_draw <- runif(nrow(dataset_lot_sales_cv))  # nested subsamples for the learning curve
+
+# Test lots of the buffer validation, fixed across radii
+set.seed(456)
+buffer_test_ids <- map(seq_len(buffer_rounds), ~sample(dataset_lot_sales_cv$obs_id, buffer_n_test))
 
 # ------------------------------------------------------------------------------
 # Scheme constructors. Each returns a list of splits; a split holds the
@@ -1524,9 +1610,9 @@ scheme_random <- function(fraction = 1) {
   })
 }
 
-scheme_spatial <- function(block_size = block_size_m) {
+scheme_spatial <- function(block_size = block_size_m, balanced = FALSE) {
   lots <- dataset_lot_sales_cv
-  folds <- assign_spatial_folds(lots, block_size, N)
+  folds <- if (balanced) assign_spatial_folds_balanced(lots, block_size, N) else assign_spatial_folds(lots, block_size, N)
   map(seq_len(N), function(i) {
     list(name = sprintf("Spatial fold %d", i), fold = i,
          train_ids = lots$obs_id[folds != i], test_ids = lots$obs_id[folds == i],
@@ -1534,6 +1620,35 @@ scheme_spatial <- function(block_size = block_size_m) {
          property_train_ids = dataset_property_sales_cv$obs_id[dataset_property_sales_cv$validation_set != i],
          time_cap = Inf)
   })
+}
+
+# Buffer validation: round j uses property model ((j - 1) mod N) + 1 and its
+# training property sales. Training lots within `radius` metres of any test lot
+# of the round are dropped.
+scheme_buffer <- function(radius) {
+  lots <- dataset_lot_sales_cv
+  map(seq_along(buffer_test_ids), function(j) {
+    test <- lots$obs_id %in% buffer_test_ids[[j]]
+    d <- as.numeric(knn(coords(lots[test, ]), coords(lots), k = 1)$nn.dists)
+    i <- (j - 1) %% N + 1
+    list(name = sprintf("Buffer %g km round %d", radius / 1000, j), fold = j,
+         train_ids = lots$obs_id[!test & d > radius], test_ids = lots$obs_id[test],
+         property_model = models_gam2[[i]],
+         property_train_ids = dataset_property_sales_cv$obs_id[dataset_property_sales_cv$validation_set != i],
+         time_cap = Inf)
+  })
+}
+
+# Distance (km) from each test lot to the nearest training lot sale of its split
+add_train_distance <- function(predictions, splits) {
+  lots <- dataset_lot_sales_cv
+  dist <- map_dfr(splits, function(sp) {
+    train <- lots %>% filter(obs_id %in% sp$train_ids)
+    test <- lots %>% filter(obs_id %in% sp$test_ids)
+    tibble(obs_id = test$obs_id, split_name = sp$name,
+           dist_train_km = as.numeric(knn(coords(train), coords(test), k = 1)$nn.dists) / 1000)
+  })
+  predictions %>% left_join(dist, by = c("obs_id", "split_name"))
 }
 
 # Property models refitted on property sales before each cut-off. The time
@@ -1664,6 +1779,17 @@ save_table(k_selection, "expA_k_selection")
 k_selected <- k_selection %>% group_by(family) %>% slice_min(LMAPE, n = 1, with_ties = FALSE) %>%
               { setNames(.$k, .$family) }
 k_selected
+
+# Is the selected k at the upper edge of the grid? Then the optimum may lie
+# beyond it, and the grid should be extended.
+k_at_edge <- tibble(family = names(k_selected), k_selected = unname(k_selected),
+                    k_max_grid = max(k_lot_spatial_grid),
+                    at_edge = unname(k_selected) == max(k_lot_spatial_grid))
+save_table(k_at_edge, "expA_k_at_grid_edge")
+if (any(k_at_edge$at_edge)) {
+  warning("The selected spatial basis dimension is at the top of k_lot_spatial_grid for ",
+          paste(k_at_edge$family[k_at_edge$at_edge], collapse = ", "), "; consider extending the grid.")
+}
 
 plot_k_selection <- ggplot(k_selection, aes(k, LMAPE, colour = family)) +
                     geom_line() + geom_point() +
@@ -1863,12 +1989,21 @@ methods_spatial_extra <- c(
   }), sprintf("A8a_%gkm", support_ranges_m / 1000))
 )
 
+# Clamped lot terms (see Section 5): does clamping remove the exploding
+# predictions of the Generalized GVK under spatial holdout?
+methods_clamped <- list(
+  A8c = make_clamped_method(methods_C$A8),
+  A8a_5km_c = make_clamped_method(methods_spatial_extra$A8a_5km)
+)
+methods_spatial_extra <- c(methods_spatial_extra, methods_clamped)
+
 splits_spatial <- scheme_spatial()
 predictions_C_spatial <- bind_rows(map(c(methods_C, methods_spatial_extra),
                                        ~run_cv(.x, splits_spatial, "spatial")$predictions))
 
 # Under random folds the same extra methods give the in-sample reference
-methods_random_extra <- methods_spatial_extra[setdiff(names(methods_spatial_extra), "Step4")]
+# (Step 4 is already cached from Experiment B and is not refitted)
+methods_random_extra <- methods_spatial_extra
 predictions_C_random_extra <- bind_rows(map(methods_random_extra, ~run_cv(.x, splits_random, "random")$predictions))
 
 # Block-size check. The combined and builder's models (A4, A5, A6) are left
@@ -1882,13 +2017,45 @@ predictions_C_blocks <- map_dfr(block_sizes_check_m, function(b) {
 
 # Held-out lot sales per fold and segment, for each block size (with 20 km
 # blocks, nearly all lot sales in the Capital fall in few blocks)
-block_fold_counts <- map_dfr(c(block_size_m, block_sizes_check_m), function(b) {
+block_fold_counts <- bind_rows(
+  map_dfr(c(block_size_m, block_sizes_check_m), function(b) {
+    dataset_lot_sales_cv %>%
+      mutate(fold = assign_spatial_folds(dataset_lot_sales_cv, b, N)) %>%
+      count(municipality_type, fold) %>%
+      mutate(block_size_km = b / 1000, assignment = "random")
+  }),
   dataset_lot_sales_cv %>%
-    mutate(fold = assign_spatial_folds(dataset_lot_sales_cv, b, N)) %>%
+    mutate(fold = assign_spatial_folds_balanced(dataset_lot_sales_cv, block_size_balanced_m, N)) %>%
     count(municipality_type, fold) %>%
-    mutate(block_size_km = b / 1000)
-})
+    mutate(block_size_km = block_size_balanced_m / 1000, assignment = "balanced")
+)
 save_table(block_fold_counts, "expC_block_fold_counts")
+
+# Balanced block assignment (same block size as the main spatial scheme)
+splits_spatial_balanced <- scheme_spatial(block_size_balanced_m, balanced = TRUE)
+predictions_C_balanced <- bind_rows(map(methods_block_check,
+                                        ~run_cv(.x, splits_spatial_balanced, "spatial_balanced")$predictions))
+
+# ------------------------------------------------------------------------------
+# Buffer validation: accuracy as a function of the distance to the nearest
+# training lot sale, with property sales always kept
+# ------------------------------------------------------------------------------
+#
+# The block schemes mix distances; the buffer scheme fixes a minimum distance r.
+# Methods: the vacant-land model, the curves with and without the spatial
+# correction, the support-adaptive and clamped versions and the Original form.
+methods_buffer <- c(methods_C[c("A1", "A7s", "A8")],
+                    methods_spatial_extra[c("Step4", "A8a_5km", "A8c", "A8a_5km_c")])
+predictions_C_buffer <- NULL
+splits_buffer <- list()
+if (run_buffer_cv) {
+  for (r in buffer_radii_m) {
+    scheme_name <- sprintf("buffer_%gkm", r / 1000)
+    splits_buffer[[scheme_name]] <- scheme_buffer(r)
+    predictions_C_buffer <- bind_rows(predictions_C_buffer,
+                                      bind_rows(map(methods_buffer, ~run_cv(.x, splits_buffer[[scheme_name]], scheme_name)$predictions)))
+  }
+}
 
 # ------------------------------------------------------------------------------
 # Learning curve over the fraction of training lot sales
@@ -1957,10 +2124,124 @@ performance_C <- bind_rows(
   performance_table(predictions_C_random_extra),
   performance_table(predictions_C_spatial),
   performance_table(predictions_C_blocks),
+  performance_table(predictions_C_balanced),
+  if (!is.null(predictions_C_buffer)) performance_table(predictions_C_buffer),
   if (!is.null(predictions_C_temporal)) performance_table(predictions_C_temporal)
 )
 performance_C
 save_table(performance_C, "expC_performance_by_scheme")
+
+# ------------------------------------------------------------------------------
+# Distance to the nearest training lot sale for every held-out lot
+# ------------------------------------------------------------------------------
+splits_by_scheme <- c(list(random = splits_random, spatial = splits_spatial, spatial_balanced = splits_spatial_balanced),
+                      setNames(map(block_sizes_check_m, ~scheme_spatial(block_size = .x)),
+                               sprintf("spatial_%gkm", block_sizes_check_m / 1000)),
+                      splits_buffer,
+                      if (!is.null(predictions_C_temporal)) list(temporal = splits_temporal))
+
+predictions_C_all <- bind_rows(predictions_A, predictions_C_random_extra, predictions_C_spatial,
+                               predictions_C_blocks, predictions_C_balanced, predictions_C_buffer,
+                               predictions_C_temporal)
+predictions_C_all <- map_dfr(split(predictions_C_all, predictions_C_all$scheme), function(p) {
+  add_train_distance(p, splits_by_scheme[[p$scheme[1]]])
+})
+
+# PM20 by distance band, pooled over the random, block and buffer schemes (the
+# distance, not the scheme, is what matters for the stock), and per scheme.
+# The pooled version uses only the methods that were run in every pooled
+# scheme, so that all methods are compared on the same held-out lots.
+predictions_C_all <- predictions_C_all %>%
+                     mutate(distance_band = cut(dist_train_km, distance_bands_km, right = FALSE))
+pooled_schemes <- setdiff(unique(predictions_C_all$scheme), "temporal")
+pooled_methods <- predictions_C_all %>% filter(scheme %in% pooled_schemes) %>% distinct(scheme, method) %>%
+                  count(method) %>% filter(n == length(pooled_schemes)) %>% pull(method)
+performance_by_distance <- bind_rows(
+  predictions_C_all %>% filter(scheme %in% pooled_schemes, method %in% pooled_methods) %>%
+    group_by(method, distance_band) %>%
+    group_modify(~metrics_safe(.x)) %>% ungroup() %>% mutate(scheme = "All schemes"),
+  predictions_C_all %>% group_by(scheme, method, distance_band) %>%
+    group_modify(~metrics_safe(.x)) %>% ungroup()
+)
+save_table(performance_by_distance, "expC_performance_by_distance")
+
+# Relevant PM20: PM20 in each distance band weighted by the stock's share in
+# that band (distance from each valuation property to the nearest lot sale)
+stock_distance_shares <- tibble(dist_km = as.numeric(knn(coords(dataset_lot_sales_cv), coords(dataset_properties), k = 1)$nn.dists) / 1000,
+                                municipality_type = as.character(dataset_properties$municipality_type)) %>%
+                         mutate(distance_band = cut(dist_km, distance_bands_km, right = FALSE)) %>%
+                         count(distance_band) %>% mutate(stock_share = n / sum(n)) %>% select(-n)
+save_table(stock_distance_shares, "expC_stock_distance_shares")
+
+# Per scheme and pooled ("All schemes"). A band without held-out lots in a
+# scheme is left out and the remaining stock shares are renormalized; the
+# number of such bands is reported.
+relevant_pm20 <- performance_by_distance %>%
+                 left_join(stock_distance_shares, by = "distance_band") %>%
+                 group_by(scheme, method) %>%
+                 summarise(relevant_PM20 = sum(stock_share * PM20, na.rm = TRUE) / sum(stock_share[!is.na(PM20)]),
+                           bands_missing = length(distance_bands_km) - 1 - sum(!is.na(PM20)), .groups = "drop") %>%
+                 arrange(scheme, desc(relevant_PM20))
+relevant_pm20 %>% filter(scheme == "All schemes")
+save_table(relevant_pm20, "expC_relevant_pm20")
+
+plot_distance <- performance_by_distance %>%
+                 filter(scheme == "All schemes",
+                        method %in% c(methods_C$A1$name, methods_C$A7s$name, methods_C$A8$name,
+                                      methods_spatial_extra$Step4$name, methods_spatial_extra$A8a_5km$name,
+                                      methods_clamped$A8c$name)) %>%
+                 ggplot(aes(distance_band, PM20, colour = method, group = method)) +
+                 geom_line() + geom_point() +
+                 labs(x = "Distance to nearest training lot sale [km]", y = "PM20 (%)", colour = NULL) +
+                 theme_minimal() + theme(legend.position = "bottom", legend.direction = "vertical")
+save_figure(plot_distance, "expC_pm20_by_distance", width = 9, height = 6)
+plot_distance
+
+# ------------------------------------------------------------------------------
+# Exploding predictions: where do the extreme ratios come from?
+# ------------------------------------------------------------------------------
+#
+# For each held-out lot: the ratio, the distance to the nearest training lot
+# and whether its lot variables lie outside the range of its training lots.
+lot_range_flags <- map_dfr(names(splits_by_scheme), function(sc) {
+  map_dfr(splits_by_scheme[[sc]], function(sp) {
+    train <- dataset_lot_sales_cv %>% filter(obs_id %in% sp$train_ids)
+    test <- dataset_lot_sales_cv %>% filter(obs_id %in% sp$test_ids)
+    out <- tibble(obs_id = test$obs_id, split_name = sp$name, scheme = sc)
+    for (v in c("floor_area", "rest_area", "lot_size")) {
+      out[[paste0(v, "_outside")]] <- test[[v]] < min(train[[v]], na.rm = TRUE) | test[[v]] > max(train[[v]], na.rm = TRUE)
+    }
+    out
+  })
+})
+
+extreme <- predictions_C_all %>%
+           filter(predicted > 0) %>%
+           mutate(ratio = predicted / sales_price, abs_log_ratio = abs(log(ratio))) %>%
+           left_join(lot_range_flags, by = c("obs_id", "split_name", "scheme")) %>%
+           left_join(dataset_lot_sales_cv %>% select(obs_id, lot_size, floor_area, rest_area, maximum_coverage_percentage,
+                                                     coordinate_east, coordinate_north), by = "obs_id")
+
+extreme_summary <- extreme %>%
+                   group_by(scheme, method) %>%
+                   summarise(n = n(),
+                             n_ratio_above_5 = sum(ratio > 5),
+                             n_ratio_above_100 = sum(ratio > 100),
+                             ratio_max = max(ratio),
+                             share_lot_vars_outside = mean(floor_area_outside | rest_area_outside | lot_size_outside, na.rm = TRUE),
+                             share_outside_among_ratio_above_5 = if (any(ratio > 5))
+                               mean((floor_area_outside | rest_area_outside | lot_size_outside)[ratio > 5], na.rm = TRUE) else NA_real_,
+                             median_dist_km_ratio_above_5 = if (any(ratio > 5)) median(dist_train_km[ratio > 5]) else NA_real_,
+                             .groups = "drop") %>%
+                   arrange(desc(ratio_max))
+extreme_summary
+save_table(extreme_summary, "expC_extreme_predictions_summary")
+
+extreme_top <- extreme %>% group_by(scheme, method) %>% slice_max(abs_log_ratio, n = 20, with_ties = FALSE) %>% ungroup() %>%
+               select(scheme, method, split_name, obs_id, municipality_type, sales_price, predicted, ratio, dist_train_km,
+                      lot_size, floor_area, rest_area, maximum_coverage_percentage, ends_with("_outside"),
+                      coordinate_east, coordinate_north)
+save_table(extreme_top, "expC_extreme_predictions_top20")
 
 # LMAPE by method, segment and scheme in wide form (the key table)
 performance_C_wide <- performance_C %>%
@@ -1985,7 +2266,7 @@ save_figure(plot_learning, "expC_learning_curve", width = 8, height = 5)
 plot_learning
 
 plot_blocks <- performance_C %>%
-               filter(municipality_type == "All", grepl("^spatial", scheme)) %>%
+               filter(municipality_type == "All", grepl("^spatial(_[0-9.]+km)?$", scheme)) %>%
                mutate(block_size_km = if_else(scheme == "spatial", block_size_m / 1000,
                                               as.numeric(sub("spatial_([0-9.]+)km", "\\1", scheme)))) %>%
                ggplot(aes(block_size_km, LMAPE, colour = method)) +
