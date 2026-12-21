@@ -193,10 +193,49 @@ dir_fig <- normalizePath(dir_fig)
 # Small helpers
 # ------------------------------------------------------------------------------
 
-# Evaluate `expr` once and cache the result on disk under `key`.
+# Fits cached by earlier versions of this notebook carry a copy of the whole
+# notebook environment (data and property models; up to 11 GB per file).
+# slim_object() cuts those references: formulas and terms get the global
+# environment, and functions whose environment is large (the family's
+# validmu/postproc, which are only used during fitting) get the global
+# environment too. Predictions are unchanged.
+slim_object <- function(x, limit = 1e7) {
+  walk <- function(x) {
+    if (inherits(x, "formula")) { environment(x) <- globalenv(); return(x) }
+    if (is.function(x)) {
+      e <- environment(x)
+      if (!is.null(e) && !isNamespace(e) && !identical(e, globalenv()) && !identical(e, baseenv()) &&
+          length(serialize(x, NULL)) > limit) environment(x) <- globalenv()
+      return(x)
+    }
+    if (is.list(x)) {
+      for (i in seq_along(x)) if (!is.null(x[[i]])) x[[i]] <- walk(x[[i]])
+    }
+    if (!is.null(attr(x, "terms"))) attr(x, "terms") <- walk(attr(x, "terms"))
+    x
+  }
+  walk(x)
+}
+slim_threshold_bytes <- 2e8
+
+# Evaluate `expr` once and cache the result on disk under `key`. A cache file
+# above slim_threshold_bytes (written by an earlier version) is slimmed once
+# when it is read, and rewritten.
 cached <- function(key, expr) {
   path <- file.path(dir_cache, paste0(key, ".rds"))
-  if (use_cache && file.exists(path)) return(readRDS(path))
+  if (use_cache && file.exists(path)) {
+    marker <- paste0(path, ".slim")
+    if (file.size(path) <= slim_threshold_bytes || file.exists(marker)) return(readRDS(path))
+    message(sprintf("Slimming cache file %s (%.1f GB)", basename(path), file.size(path) / 1e9))
+    value <- slim_object(readRDS(path))
+    gc()
+    tmp <- paste0(path, ".tmp")
+    saveRDS(value, tmp)
+    file.rename(tmp, path)
+    file.create(marker)
+    message(sprintf("  now %.2f GB", file.size(path) / 1e9))
+    return(value)
+  }
   value <- force(expr)
   # Write to a temporary file first, so that an interrupted run cannot leave
   # a truncated cache file behind.
