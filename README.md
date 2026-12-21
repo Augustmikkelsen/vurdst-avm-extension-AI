@@ -61,18 +61,19 @@ LANG=C.UTF-8 LC_ALL=C.UTF-8 Rscript run.R paper1-models paper2 2>&1 | tee output
 | `paper1-models` | Fits only Paper I's four municipality-type GAMs (`models_gam2`), which Paper II needs. Skipped if they already exist (add `--force` to refit). | `output/paper1/saved_files/` |
 | `paper1` | Knits the full Paper I notebook (all three model sets, figures, diagnostics, basis study). Slow. | `output/paper1/` |
 | `paper2` | Knits the Paper II notebook. By default only setup and data diagnostics run. | `output/paper2/` |
-| `paper2-all` | Knits the Paper II notebook with all land models, temporal and buffer validation and the full learning curve. Very slow; cached results are reused. | `output/paper2/` |
+| `paper2-all` | Knits the Paper II notebook with all land models and with temporal and buffer validation. Slow; cached results are reused. | `output/paper2/` |
 
 Environment variables:
 
 - `AVM_WORKERS` (default 4): folds fitted in parallel.
 - `AVM_FORMAT`: `html` (default) or `pdf`, which needs LaTeX.
 - `PAPER2_RUN_MODELS=TRUE`: also fits the Paper II land models (Sections 5–10).
-- `PAPER2_LEARNING_ALL=TRUE`: includes A4, A5 and A6 in the learning curve (slow).
+- `PAPER2_LEARNING_ALL=TRUE`: includes A4, A5 and A6 in the learning curve (adds weeks: A4 alone takes about 40 hours per scheme).
+- `PAPER2_TEMPORAL_ALL=TRUE`: includes A4, A5 and A6 in temporal validation (also very slow).
 - `PAPER2_RUN_BUILDER_LOG=TRUE`: also fits the builder's models with a positive (log) land price. On the real data they do not converge, so they are off by default.
 - `PAPER2_RUN_TEMPORAL=TRUE`: adds temporal validation, which refits Paper I's GAM at each cut-off and is slow.
 - `PAPER2_RUN_BUFFER=TRUE`: adds buffer validation (test lots with no training lot sales within 1, 2 or 5 km), which is slow.
-- `Rscript run.R paper2-all` sets `PAPER2_RUN_MODELS`, `PAPER2_RUN_TEMPORAL`, `PAPER2_RUN_BUFFER` and `PAPER2_LEARNING_ALL` to `TRUE` and knits the notebook (`PAPER2_RUN_BUILDER_LOG` stays off).
+- `Rscript run.R paper2-all` sets `PAPER2_RUN_MODELS`, `PAPER2_RUN_TEMPORAL` and `PAPER2_RUN_BUFFER` to `TRUE` and knits the notebook (`PAPER2_RUN_BUILDER_LOG` stays off).
 
 **Requirements**
 
