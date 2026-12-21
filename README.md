@@ -69,6 +69,7 @@ Environment variables:
 - `AVM_FORMAT`: `html` (default) or `pdf`, which needs LaTeX.
 - `PAPER2_RUN_MODELS=TRUE`: also fits the Paper II land models (Sections 5–10).
 - `PAPER2_LEARNING_ALL=TRUE`: includes A4, A5 and A6 in the learning curve (adds weeks: A4 alone takes about 40 hours per scheme).
+- `PAPER2_CV_WORKERS=4`: fits the folds of the lot-only models in parallel. Each worker can come to need as much memory as the main R process (data plus the four property models), so use it only with that much memory free.
 - `PAPER2_TEMPORAL_ALL=TRUE`: includes A4, A5 and A6 in temporal validation (also very slow).
 - `PAPER2_RUN_BUILDER_LOG=TRUE`: also fits the builder's models with a positive (log) land price. On the real data they do not converge, so they are off by default.
 - `PAPER2_RUN_TEMPORAL=TRUE`: adds temporal validation, which refits Paper I's GAM at each cut-off and is slow.

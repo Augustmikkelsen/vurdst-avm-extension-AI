@@ -27,10 +27,11 @@
 #                  a log land price stay off, because they do not converge.
 #
 # Environment variables
-#   AVM_WORKERS         Number of folds fitted in parallel (default 4): the Paper 1
-#                       GAM folds, and in Paper 2 the folds of the models fitted
-#                       on lot sales only. Each fold of the Paper 1 GAM needs a
-#                       lot of memory; see README.
+#   AVM_WORKERS         Number of folds fitted in parallel (default 4). Each fold
+#                       of the Paper 1 GAM needs a lot of memory; see README.
+#   PAPER2_CV_WORKERS   Number of folds of the Paper 2 lot-only models fitted in
+#                       parallel (default 1). Each worker can need as much memory
+#                       as the main R process.
 #   AVM_FORMAT          "html" (default) or "pdf" (needs LaTeX).
 #   PAPER2_RUN_MODELS   "TRUE" to fit the Paper 2 land models (Sections 5-10).
 #   PAPER2_LEARNING_ALL "TRUE" to include A4, A5 and A6 in the learning curve.

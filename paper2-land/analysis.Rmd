@@ -1775,13 +1775,15 @@ fit_split <- function(method, prepared) {
 
 run_split <- function(method, split, spec = spec_main) fit_split(method, prepare_split(method, split, spec))
 
-# Methods fitted on lot sales only are fitted for all splits in parallel
-# (AVM_WORKERS forked processes, default N; on Windows, where forking is not
-# available, one at a time). EV_S is computed in the main process first. Forked
-# workers share the main process's memory, so nothing large is copied to them;
-# only the fits and predictions are sent back. Methods that also use property
-# sales are fitted one split at a time, because each fit needs a lot of memory.
-cv_workers <- as.integer(Sys.getenv("AVM_WORKERS", N))
+# Optionally, methods fitted on lot sales only are fitted for all splits in
+# parallel, with PAPER2_CV_WORKERS forked processes (default 1, i.e. one split
+# at a time; forking is not available on Windows). EV_S is computed in the main
+# process first. Forked workers start as copies of the main process, which
+# holds the data and the four property models; R's garbage collector makes
+# each worker gradually copy that memory, so every worker can come to need as
+# much memory as the main process. Only use it with that much memory free.
+# Methods that also use property sales are always fitted one split at a time.
+cv_workers <- as.integer(Sys.getenv("PAPER2_CV_WORKERS", "1"))
 
 run_splits <- function(method, splits, spec) {
   if (method$needs_property_sales || cv_workers <= 1 || length(splits) == 1 || .Platform$OS.type == "windows") {
