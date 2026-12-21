@@ -18,18 +18,24 @@
 #   paper1         Knits paper1-gam/analysis.Rmd in full (all three model sets,
 #                  figures, diagnostics and the basis-dimension study).
 #   paper2         Knits paper2-land/analysis.Rmd to output/paper2/.
-#   paper2-all     The same, with PAPER2_RUN_MODELS, PAPER2_RUN_TEMPORAL,
-#                  PAPER2_RUN_BUFFER and PAPER2_LEARNING_ALL set to TRUE (very
-#                  slow; cached results from earlier runs are reused). The
-#                  builder's models with a log land price stay off, because they
-#                  do not converge on the real data.
+#   paper2-all     The same, with PAPER2_RUN_MODELS, PAPER2_RUN_TEMPORAL and
+#                  PAPER2_RUN_BUFFER set to TRUE (slow; cached results from
+#                  earlier runs are reused). The combined and builder's models
+#                  (A4, A5, A6) stay out of the learning curve and temporal CV,
+#                  where they would add weeks; set PAPER2_LEARNING_ALL or
+#                  PAPER2_TEMPORAL_ALL to include them. The builder's models with
+#                  a log land price stay off, because they do not converge.
 #
 # Environment variables
 #   AVM_WORKERS         Number of folds fitted in parallel (default 4). Each fold
 #                       of the Paper 1 GAM needs a lot of memory; see README.
+#   PAPER2_CV_WORKERS   Number of folds of the Paper 2 lot-only models fitted in
+#                       parallel (default 1). Each worker can need as much memory
+#                       as the main R process.
 #   AVM_FORMAT          "html" (default) or "pdf" (needs LaTeX).
 #   PAPER2_RUN_MODELS   "TRUE" to fit the Paper 2 land models (Sections 5-10).
 #   PAPER2_LEARNING_ALL "TRUE" to include A4, A5 and A6 in the learning curve.
+#   PAPER2_TEMPORAL_ALL "TRUE" to include A4, A5 and A6 in temporal CV.
 #   PAPER2_RUN_BUILDER_LOG "TRUE" to also fit the builder's models with a
 #                       positive land price (does not converge on the real data).
 #   PAPER2_RUN_TEMPORAL "TRUE" to also run temporal validation (refits Paper 1's
@@ -144,7 +150,7 @@ for (target in targets) {
            }
            if (target == "paper2-all") {
              Sys.setenv(PAPER2_RUN_MODELS = "TRUE", PAPER2_RUN_TEMPORAL = "TRUE",
-                        PAPER2_RUN_BUFFER = "TRUE", PAPER2_LEARNING_ALL = "TRUE")
+                        PAPER2_RUN_BUFFER = "TRUE")
            }
            knit_notebook("paper2-land/analysis.Rmd", "paper2")
          })

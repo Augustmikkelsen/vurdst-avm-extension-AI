@@ -104,6 +104,16 @@ spec_main <- list(house = "reference", lot_size = "actual", time = "sale")
 # k selection chunk warns and writes expA_k_at_grid_edge.csv.
 k_lot_spatial_grid <- c(0, 25, 50, 100, 200, 400, 600, 800, 1200)
 
+# Candidate spatial basis dimensions for the lot-level spatial correction of
+# the Generalized GVK. Its job is to extrapolate to places without lot sales,
+# so its k is chosen on spatial-block CV (lot sales held out), not on random
+# CV. Random CV rewards copying prices from neighbouring lots and pushes k to
+# the top of the grid, which turns the GVK into a copy of the vacant-land
+# model (found in the presentation experiments: k = 800 gave PM20 64% under
+# random CV and 26% with municipalities held out). The vacant-land model A1 is
+# only meant to be used near lot sales and keeps its random-CV choice.
+k_gvk_spatial_grid <- c(0, 10, 25, 50, 100, 200, 400)
+
 # Basis dimension of the land-price surface in the builder's model
 k_builder_spatial <- 500
 
@@ -167,13 +177,17 @@ use_cache       <- TRUE   # reuse cached results in saved_files_v2/cache
 file_lot_sales_prefilter <- file.path(dir_data, "lot_sales_prefilter.rds")  # lot sales before the price filter
 file_construction_cost   <- file.path(dir_data, "construction_cost.rds")    # DKK per m² by year (ladder step 0)
 
-plan(multisession, workers = N)
+plan(multisession, workers = as.integer(Sys.getenv("AVM_WORKERS", N)))
 options(future.globals.maxSize = 10 * 1024^3)
 
 dir_out <- "saved_files_v2"
 dir_cache <- file.path(dir_out, "cache")
 dir_fig <- file.path(dir_out, "figures")
 for (d in c(dir_out, dir_cache, dir_fig)) if (!dir.exists(d)) dir.create(d, recursive = TRUE)
+# Absolute paths, so that parallel workers write to the same cache
+dir_out <- normalizePath(dir_out)
+dir_cache <- normalizePath(dir_cache)
+dir_fig <- normalizePath(dir_fig)
 
 # ------------------------------------------------------------------------------
 # Small helpers
@@ -1031,9 +1045,26 @@ prepare_property_data <- function(data, property_model, spec, time_cap = Inf) {
 # Model fitting helper (consistent with Paper 1: bam, fREML, one chunk)
 # ------------------------------------------------------------------------------
 
+# Fitted mgcv objects keep references to the environments they were fitted
+# from (the formula's environment, and through the family the calling frame).
+# Fitted inside this notebook, that would be the knit environment with all of
+# its data and property models, which is then written into every cached fit
+# and copied to every parallel worker. The fitting helpers and formulas
+# therefore live in a small environment of their own.
+model_env <- new.env(parent = asNamespace("mgcv"))
+model_env$model_env <- model_env
+
 fit_bam <- function(formula, data, family = tw(link = "log")) {
+  environment(formula) <- model_env
   bam(formula = formula, data = data, family = family, method = "fREML", chunk.size = nrow(data))
 }
+environment(fit_bam) <- model_env
+
+fit_gam <- function(formula, data, family = gaussian(), method = "REML") {
+  environment(formula) <- model_env
+  gam(formula = formula, data = data, family = family, method = method)
+}
+environment(fit_gam) <- model_env
 
 # ------------------------------------------------------------------------------
 # Formula components shared by lot models
@@ -1081,7 +1112,7 @@ terms_amenities <- function(data) {
 build_formula <- function(response, terms) {
   terms <- unlist(terms)
   if (length(terms) == 0) terms <- "1"
-  as.formula(paste(response, "~", paste(terms, collapse = " + ")))
+  as.formula(paste(response, "~", paste(terms, collapse = " + ")), env = model_env)
 }
 
 # ------------------------------------------------------------------------------
@@ -1156,8 +1187,20 @@ make_gvk_method <- function(name,
 
   list(name = name, needs_property_sales = FALSE, uses_ev_s = TRUE, formula = formula,
        cache_tag = if (k_spatial_lot > 0) sprintf("k%d", k_spatial_lot),
-       fit = function(lots, props = NULL) fit_bam(formula, lots),
+       fit = function(lots, props = NULL) {
+         # Fits with a spatial smooth are cached by formula and training set,
+         # so that identical models under different names (A8, its clamped and
+         # support-adaptive variants, the k candidates) are fitted once.
+         if (k_spatial_lot == 0) return(fit_bam(formula, lots))
+         cached(fit_cache_key("gvk", formula, lots), fit_bam(formula, lots))
+       },
        predict = function(fit, data) predict_model(fit, data))
+}
+
+# Cache key of a fit: the formula and the training data that enter it
+fit_cache_key <- function(prefix, formula, lots) {
+  paste("fit", prefix, rlang::hash(paste(deparse(formula), collapse = " ")),
+        rlang::hash(list(lots$obs_id, lots$log_ev_s, lots$sales_date_numeric)), sep = "__")
 }
 
 # Support-adaptive Generalized GVK.
@@ -1177,9 +1220,13 @@ make_support_adaptive_method <- function(name, k_spatial_lot, d0, lot_terms = "f
        # The fit does not depend on d0, so it is cached on disk per training
        # set and shared by the variants with different ranges.
        fit = function(lots, props = NULL) {
-         key <- sprintf("fit__support_adaptive__k%d__%s__n%d__ids%.0f__evs%.6e", k_spatial_lot, lot_terms,
-                        nrow(lots), sum(as.numeric(lots$obs_id)), sum(lots$log_ev_s))
-         list(model = cached(key, base$fit(lots)),
+         # Fits from earlier runs were cached under this key; new fits go
+         # through the shared cache of make_gvk_method (the same model as A8).
+         key_old <- sprintf("fit__support_adaptive__k%d__%s__n%d__ids%.0f__evs%.6e", k_spatial_lot, lot_terms,
+                            nrow(lots), sum(as.numeric(lots$obs_id)), sum(lots$log_ev_s))
+         path_old <- file.path(dir_cache, paste0(key_old, ".rds"))
+         model <- if (use_cache && file.exists(path_old)) readRDS(path_old) else base$fit(lots)
+         list(model = model,
               train_xy = as.matrix(lots[, c("coordinate_east", "coordinate_north")]))
        },
        predict = function(fit, data) {
@@ -1261,7 +1308,7 @@ make_original_form_method <- function(name = "A7 Simplified GVK (Original form)"
 
        fit = function(lots, props = NULL) {
          ev_s_mean <- mean(lots$ev_s)
-         model <- gam(formula, data = add_bv(lots, ev_s_mean), family = gaussian(), method = "REML")
+         model <- fit_gam(formula, add_bv(lots, ev_s_mean))
          fit <- list(model = model, ev_s_mean = ev_s_mean,
                      smearing = if (constants$smearing) mean(exp(residuals(model))) else 1)
 
@@ -1687,8 +1734,7 @@ scheme_temporal <- function(cutoffs = temporal_cutoffs) {
       ref <- reference_values
       ref[["sales_date_numeric"]] <- cutoff
       training <- dataset_property_sales_cv %>% filter(sales_date_numeric < cutoff)
-      bam(make_gam2_formula(k_spatial, k_other, ref), data = training, family = tw(link = "log"),
-          method = "fREML", chunk.size = nrow(training))
+      fit_bam(make_gam2_formula(k_spatial, k_other, ref), training)
     })
     lots <- dataset_lot_sales_cv
     list(name = sprintf("Cut-off %s", cutoff), fold = j,
@@ -1704,23 +1750,55 @@ scheme_temporal <- function(cutoffs = temporal_cutoffs) {
 # Running one method on one scheme
 # ------------------------------------------------------------------------------
 
-run_split <- function(method, split, spec = spec_main) {
+# Training and test data of one split, with EV_S from the split's property model
+prepare_split <- function(method, split, spec = spec_main) {
   lots <- prepare_lot_data(dataset_lot_sales_cv, split$property_model, spec, split$time_cap)
-  train <- lots %>% filter(obs_id %in% split$train_ids)
-  test <- lots %>% filter(obs_id %in% split$test_ids)
-
   props <- NULL
   if (method$needs_property_sales) {
     props <- dataset_property_sales_cv %>% filter(obs_id %in% split$property_train_ids)
     props <- prepare_property_data(props, split$property_model, spec, split$time_cap)
   }
+  list(train = lots %>% filter(obs_id %in% split$train_ids),
+       test = lots %>% filter(obs_id %in% split$test_ids),
+       props = props, name = split$name, fold = split$fold)
+}
 
-  fit <- method$fit(train, props)
+fit_split <- function(method, prepared) {
+  fit <- method$fit(prepared$train, prepared$props)
+  test <- prepared$test
   list(fit = fit,
        predictions = tibble(obs_id = test$obs_id, sales_price = test$sales_price,
                             municipality_type = factor(as.character(test$municipality_type), levels = municipality_type_levels),
                             predicted = method$predict(fit, test),
-                            split_name = split$name, fold = split$fold))
+                            split_name = prepared$name, fold = prepared$fold))
+}
+
+run_split <- function(method, split, spec = spec_main) fit_split(method, prepare_split(method, split, spec))
+
+# Optionally, methods fitted on lot sales only are fitted for all splits in
+# parallel, with PAPER2_CV_WORKERS forked processes (default 1, i.e. one split
+# at a time; forking is not available on Windows). EV_S is computed in the main
+# process first. Forked workers start as copies of the main process, which
+# holds the data and the four property models; R's garbage collector makes
+# each worker gradually copy that memory, so every worker can come to need as
+# much memory as the main process. Only use it with that much memory free.
+# Methods that also use property sales are always fitted one split at a time.
+cv_workers <- as.integer(Sys.getenv("PAPER2_CV_WORKERS", "1"))
+
+run_splits <- function(method, splits, spec) {
+  if (method$needs_property_sales || cv_workers <= 1 || length(splits) == 1 || .Platform$OS.type == "windows") {
+    return(map(splits, ~run_split(method, .x, spec)))
+  }
+  prepared <- map(splits, ~prepare_split(method, .x, spec))
+  results <- parallel::mclapply(prepared, function(p) fit_split(method, p),
+                                mc.cores = min(cv_workers, length(prepared)), mc.set.seed = TRUE)
+  failed <- map_lgl(results, ~inherits(.x, "try-error") || is.null(.x))
+  if (any(failed)) {
+    stop(sprintf("%s: fitting failed in split(s) %s: %s", method$name, paste(which(failed), collapse = ", "),
+                 paste(unique(map_chr(results[failed], ~if (is.null(.x)) "no result (out of memory?)" else as.character(.x))),
+                       collapse = "; ")))
+  }
+  results
 }
 
 # Results are cached under the scheme, the method name, the method's
@@ -1730,7 +1808,7 @@ run_cv <- function(method, splits, scheme_name, spec = spec_main, keep_fits = FA
   key <- paste(c("cv", scheme_name, gsub("[^A-Za-z0-9]+", "_", method$name), method$cache_tag, spec_label(spec)),
                collapse = "__")
   cached(key, {
-    results <- map(splits, ~run_split(method, .x, spec))
+    results <- run_splits(method, splits, spec)
     out <- list(predictions = bind_rows(map(results, "predictions")) %>%
                   mutate(method = method$name, scheme = scheme_name, spec = spec_label(spec)))
     if (keep_fits) out$fits <- map(results, "fit")
@@ -1749,8 +1827,11 @@ property sales to share a spatial surface up to a penalized difference. The
 residual methods with replacement cost (A2, A3) need construction-cost data
 and are not run.
 
-The spatial basis dimensions of the lot models are chosen first, by random
-cross-validation over `k_lot_spatial_grid`.
+The spatial basis dimensions of the lot models are chosen first: for the
+vacant-land model (A1) by random cross-validation over `k_lot_spatial_grid`,
+and for the lot-level spatial correction of the Generalized GVK (A8) by
+spatial-block cross-validation over `k_gvk_spatial_grid`, because that
+correction is meant to carry over to places without lot sales.
 
 ```{r Choose spatial basis for lot models, eval=run_models}
 
@@ -1765,33 +1846,48 @@ k_candidates <- function(k) {
   map(candidates, function(m) { m$cache_tag <- NULL; m })
 }
 
-k_selection <- map_dfr(k_lot_spatial_grid, function(k) {
-  map_dfr(k_candidates(k), function(m) {
-    run_cv(m, splits_random, "random")$predictions %>%
-      metrics_safe() %>%
-      mutate(method = m$name, k = k, family = substr(m$name, 1, 2))
+# A1: random CV over k_lot_spatial_grid. A8: spatial-block CV over
+# k_gvk_spatial_grid (see Section 1). A8 is also reported under random CV for
+# k up to the largest value of k_gvk_spatial_grid, for comparison.
+splits_spatial_k <- scheme_spatial()
+
+k_selection <- bind_rows(
+  map_dfr(k_lot_spatial_grid, function(k) {
+    m <- k_candidates(k)[[1]]
+    run_cv(m, splits_random, "random")$predictions %>% metrics_safe() %>%
+      mutate(method = m$name, k = k, family = "A1", scheme = "random")
+  }),
+  map_dfr(k_gvk_spatial_grid, function(k) {
+    m <- k_candidates(k)[[2]]
+    bind_rows(
+      run_cv(m, splits_random, "random")$predictions %>% metrics_safe() %>%
+        mutate(method = m$name, k = k, family = "A8", scheme = "random"),
+      run_cv(m, splits_spatial_k, "spatial")$predictions %>% metrics_safe() %>%
+        mutate(method = m$name, k = k, family = "A8", scheme = "spatial"))
   })
-})
+)
 
 k_selection
 save_table(k_selection, "expA_k_selection")
 
-k_selected <- k_selection %>% group_by(family) %>% slice_min(LMAPE, n = 1, with_ties = FALSE) %>%
+k_selected <- k_selection %>%
+              filter((family == "A1" & scheme == "random") | (family == "A8" & scheme == "spatial")) %>%
+              group_by(family) %>% slice_min(LMAPE, n = 1, with_ties = FALSE) %>%
               { setNames(.$k, .$family) }
 k_selected
 
-# Is the selected k at the upper edge of the grid? Then the optimum may lie
-# beyond it, and the grid should be extended.
-k_at_edge <- tibble(family = names(k_selected), k_selected = unname(k_selected),
-                    k_max_grid = max(k_lot_spatial_grid),
-                    at_edge = unname(k_selected) == max(k_lot_spatial_grid))
+# Is the selected k at an edge of its grid? Then the optimum may lie beyond it.
+grid_of <- list(A1 = k_lot_spatial_grid, A8 = k_gvk_spatial_grid)
+k_max_grid <- map_dbl(names(k_selected), ~max(grid_of[[.x]]))
+k_at_edge <- tibble(family = names(k_selected), k_selected = unname(k_selected), k_max_grid = k_max_grid,
+                    at_edge = unname(k_selected) == k_max_grid)
 save_table(k_at_edge, "expA_k_at_grid_edge")
 if (any(k_at_edge$at_edge)) {
-  warning("The selected spatial basis dimension is at the top of k_lot_spatial_grid for ",
+  warning("The selected spatial basis dimension is at the top of its grid for ",
           paste(k_at_edge$family[k_at_edge$at_edge], collapse = ", "), "; consider extending the grid.")
 }
 
-plot_k_selection <- ggplot(k_selection, aes(k, LMAPE, colour = family)) +
+plot_k_selection <- ggplot(k_selection, aes(k, LMAPE, colour = family, linetype = scheme)) +
                     geom_line() + geom_point() +
                     labs(x = "Spatial basis dimension of the lot model", y = "Validation LMAPE", colour = NULL) +
                     theme_minimal()
@@ -2182,11 +2278,11 @@ learning_runs <- map(learning_fractions[learning_fractions < 1], function(f) {
   n_train <- min(map_int(splits, ~length(.x$train_ids)))
   k_grid <- k_lot_spatial_grid[k_lot_spatial_grid <= n_train / min_lots_per_basis]
 
-  # k reselection for A1 and A8
+  # k reselection for A1. A8 keeps its spatially chosen k, which is small
+  # enough for every fraction.
   k_runs <- map_dfr(k_grid, function(k) {
-    map_dfr(k_candidates(k), function(m) {
-      run_cv(m, splits, scheme_name)$predictions %>% mutate(k = k, family = substr(m$name, 1, 2))
-    })
+    m <- k_candidates(k)[[1]]
+    run_cv(m, splits, scheme_name)$predictions %>% mutate(k = k, family = "A1")
   })
   k_table <- k_runs %>% group_by(family, k) %>% group_modify(~metrics_safe(.x)) %>% ungroup() %>%
              mutate(fraction = f, n_train_min = n_train)
@@ -2194,7 +2290,7 @@ learning_runs <- map(learning_fractions[learning_fractions < 1], function(f) {
 
   selected <- k_runs %>% semi_join(k_best, by = c("family", "k")) %>%
               mutate(method = methods_C[[family[1]]]$name, .by = family)
-  others <- bind_rows(map(methods_C[setdiff(learning_keys, c("A1", "A8"))],
+  others <- bind_rows(map(methods_C[setdiff(learning_keys, "A1")],
                           ~run_cv(.x, splits, scheme_name)$predictions))
   list(predictions = bind_rows(selected %>% select(-family), others) %>% mutate(fraction = f),
        k_table = k_table)
@@ -2212,10 +2308,14 @@ save_table(learning_k_selection, "expC_learning_k_selection")
 # ------------------------------------------------------------------------------
 # Temporal forward validation (refits the property model at each cut-off)
 # ------------------------------------------------------------------------------
+# The combined and builder's models (A4, A5, A6) cost many hours per cut-off;
+# they are included only with PAPER2_TEMPORAL_ALL=TRUE.
+temporal_all <- as.logical(Sys.getenv("PAPER2_TEMPORAL_ALL", "FALSE"))
+methods_temporal <- if (temporal_all) methods_C else methods_C[setdiff(names(methods_C), c("A4", "A5", "A6"))]
 predictions_C_temporal <- NULL
 if (run_temporal_cv) {
   splits_temporal <- scheme_temporal()
-  predictions_C_temporal <- bind_rows(map(methods_C, ~run_cv(.x, splits_temporal, "temporal")$predictions))
+  predictions_C_temporal <- bind_rows(map(methods_temporal, ~run_cv(.x, splits_temporal, "temporal")$predictions))
 }
 
 performance_C <- bind_rows(
