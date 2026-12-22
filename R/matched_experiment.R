@@ -252,8 +252,10 @@ forward_splits <- function(data, cutoffs, ev_forward) {
 
 # Paper 1's formula, fitted with discretized covariates so that it runs on an
 # ordinary machine: coordinates are rounded to `grid_m` metres and the other
-# covariates are binned by mgcv. `check_fast_property_model` compares the result
-# with the exact fits for the same training data.
+# covariates are binned by mgcv. Section 11.5 of the notebook compares the result
+# with the exact fits for the same training data. mgcv's default tolerance
+# (1e-7) is never reached for some years, because the last iterations alternate
+# between two solutions whose deviance differs by less than 0.01 per cent.
 fast_property_x <- function(key, training, lots, ref, time_cap = Inf, grid_m = 500, threads = 1) {
   cached(paste0("matched_property_", key), {
     round_coordinates <- function(d) {
@@ -263,9 +265,10 @@ fast_property_x <- function(key, training, lots, ref, time_cap = Inf, grid_m = 5
     }
     start <- Sys.time()
     model <- mgcv::bam(make_gam2_formula(k_spatial, k_other, ref), data = round_coordinates(training),
-                       family = tw(link = "log"), method = "fREML", discrete = 1e6, nthreads = threads)
+                       family = tw(link = "log"), method = "fREML", discrete = 1e6, nthreads = threads,
+                       control = mgcv::gam.control(epsilon = 1e-4))
     value <- standard_property_value(lots, model, spec_main, time_cap)
-    list(x = log(value), hours = as.numeric(difftime(Sys.time(), start, units = "hours")), n = nrow(training))
+    list(x = log(value), converged = model$converged, hours = as.numeric(difftime(Sys.time(), start, units = "hours")), n = nrow(training))
   })
 }
 
@@ -290,15 +293,17 @@ apply_detail <- function(outer, chosen) {
 paired_gain <- function(a, b, draws = 999, seed = 6) {
   pair <- merge(a[c("row", "fold", "municipality", "hit", "log_error")], b[c("row", "fold", "hit", "log_error")],
                 by = c("row", "fold"), suffixes = c("_a", "_b"))
-  total <- rowsum(cbind(with = pair$hit_a, without = pair$hit_b, n = 1), pair$municipality)
+  total <- rowsum(cbind(with = pair$hit_a, without = pair$hit_b, error = pair$log_error_a - pair$log_error_b, n = 1), pair$municipality)
   set.seed(seed)
-  boot <- replicate(draws, { s <- colSums(total[sample(nrow(total), replace = TRUE), ]); s[c("with", "without")] / s[["n"]] })
+  boot <- replicate(draws, { s <- colSums(total[sample(nrow(total), replace = TRUE), ]); s[c("with", "without", "error")] / s[["n"]] })
   interval <- function(x) quantile(x, c(0.025, 0.975), names = FALSE)
   gain <- interval(boot["with", ] - boot["without", ]); with <- interval(boot["with", ]); without <- interval(boot["without", ])
+  error <- interval(boot["error", ])
   data.frame(n = nrow(pair), without = mean(pair$hit_b), with = mean(pair$hit_a), gain = mean(pair$hit_a - pair$hit_b),
              lower = gain[1], upper = gain[2], without_lower = without[1], without_upper = without[2],
              with_lower = with[1], with_upper = with[2],
-             lmape_without = mean(pair$log_error_b), lmape_with = mean(pair$log_error_a))
+             lmape_without = mean(pair$log_error_b), lmape_with = mean(pair$log_error_a),
+             lmape_change_lower = error[1], lmape_change_upper = error[2])
 }
 
 gain_by <- function(predictions, by) {
