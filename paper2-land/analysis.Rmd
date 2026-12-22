@@ -37,9 +37,12 @@ The notebook is organized as follows:
 8. Experiment B: inside the GVK
 9. Experiment C: validation and sensitivity
 10. Experiment D: the valuation stock
+11. Matched experiment: what house prices add
 
 Sections 1 to 4 run by default. Sections 5 to 10 fit land models and are only
-evaluated when `run_models = TRUE`.
+evaluated when `run_models = TRUE`. Section 11 is evaluated when
+`run_matched = TRUE`. It holds the main results of the journal paper and can be
+run without Sections 4 to 10 (`Rscript run.R paper2-matched`).
 
 
 ```{r paths, include=FALSE}
@@ -165,12 +168,22 @@ temporal_cutoffs <- c(2019, 2020, 2021, 2022, 2023)
 learning_fractions <- c(0.1, 0.25, 0.5, 0.75, 1)
 min_lots_per_segment <- 50  # floor on training lots per municipality type in the learning curve
 
+# Matched experiment (Section 11): spatial detail of the lot models, range
+# parameters of the distance-weighted blend (km), and the number of parallel
+# processes. Each process needs about 2 GB.
+matched_spatial_grid <- c(0, 25, 100, 400)
+matched_lambda_grid <- c(0, 0.1, 0.25, 0.5, 1, 2, 5)
+matched_refit_draws <- c(municipality = 300, development = 100)
+matched_workers <- as.integer(Sys.getenv("PAPER2_MATCHED_WORKERS", "4"))
+matched_property_workers <- as.integer(Sys.getenv("PAPER2_MATCHED_PROPERTY_WORKERS", "2"))  # refits of the property model, about 6 GB each
+
 # Switches
 # All default to FALSE; run.R sets them through environment variables
 # (`Rscript run.R paper2-all` sets all of them except the builder log variant).
 run_models      <- as.logical(Sys.getenv("PAPER2_RUN_MODELS", "FALSE"))    # fit land models (Sections 5-10)
 run_temporal_cv <- as.logical(Sys.getenv("PAPER2_RUN_TEMPORAL", "FALSE"))  # refit the property model at each temporal cut-off (slow)
 run_buffer_cv   <- as.logical(Sys.getenv("PAPER2_RUN_BUFFER", "FALSE"))    # buffer validation (slow: refits the spatial lot models per round and radius)
+run_matched     <- as.logical(Sys.getenv("PAPER2_RUN_MATCHED", "FALSE"))  # matched experiment with and without house prices (Section 11, a few hours)
 use_cache       <- TRUE   # reuse cached results in saved_files_v2/cache
 
 # Optional input files. They are used only if they exist.
@@ -380,6 +393,9 @@ table(dataset_lot_sales_cv$validation_set, dataset_lot_sales_cv$municipality_typ
 
 models_gam2 <- readRDS(file.path(dir_paper1, "saved_files", "models_gam2.rds"))
 stopifnot(identical(names(models_gam2), paste0("Model", seq_len(N))))
+```
+
+```{r Prediction helpers}
 
 # Force factor levels in `newdata` to match those stored in a fitted model.
 align_factor_levels <- function(newdata, model) {
@@ -482,6 +498,34 @@ standard_property_value <- function(data, model, spec, time_cap = Inf) {
 property_value <- function(data, model, time_cap = Inf) {
   data$sales_date_numeric <- pmin(data$sales_date_numeric, time_cap)
   predict_model(model, data)
+}
+
+# Paper 1's property-model formula, with the point constraints at `ref`. Used
+# to refit the property model on earlier sales.
+make_gam2_formula <- function(k_spatial, k_other, ref) {
+  as.formula(paste0("sales_price ~ ",
+                    "s(coordinate_east, coordinate_north, ", "k = ", k_spatial, ", ", "pc = c(", ref[["coordinate_east"]], ", ", ref[["coordinate_north"]], ")) + ",
+                    "s(sales_date_numeric, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["sales_date_numeric"]], ") + ",
+                    "s(year_built, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["year_built"]], ") + ",
+                    "s(year_rebuilt, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["year_rebuilt"]], ") + ",
+                    "s(living_space, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["living_space"]], ") + ",
+                    "s(lot_size, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["lot_size"]], ") + ",
+                    "s(coast_distance, k = ", k_other, ", pc = ", ref[["coast_distance"]], ") + ",
+                    "s(lake_distance, k = ", k_other, ", pc = ", ref[["lake_distance"]], ") + ",
+                    "s(stream_distance, k = ", k_other, ", pc = ", ref[["stream_distance"]], ") + ",
+                    "s(road_distance, k = ", k_other, ", pc = ", ref[["road_distance"]], ") + ",
+                    "s(highway_distance, k = ", k_other, ", pc = ", ref[["highway_distance"]], ") + ",
+                    "s(train_station_distance, k = ", k_other, ", pc = ", ref[["train_station_distance"]], ") + ",
+                    "s(railway_distance, k = ", k_other, ", pc = ", ref[["railway_distance"]], ") + ",
+                    "s(windturbine_distance, k = ", k_other, ", pc = ", ref[["windturbine_distance"]], ") + ",
+                    "s(ocean_view, k = ", k_other, ", pc = ", ref[["ocean_view"]], ") + ",
+                    "s(lake_view, k = ", k_other, ", pc = ", ref[["lake_view"]], ") + ",
+                    "s(forest_size, k = ", k_other, ", pc = ", ref[["forest_size"]], ") + ",
+                    "s(number_of_bathrooms, k = 2, ", "by = municipality_type, ", "pc = ", ref[["number_of_bathrooms"]], ") + ",
+                    "house_type * municipality_type + ",
+                    "roof_type * municipality_type + ",
+                    "wall_type * municipality_type + ",
+                    "heating_type * municipality_type"))
 }
 
 spec_label <- function(spec) paste(spec$house, spec$lot_size, spec$time, sep = "_")
@@ -1739,33 +1783,8 @@ add_train_distance <- function(predictions, splits) {
 
 # Property models refitted on property sales before each cut-off. The time
 # smooth is constrained at the cut-off instead of T_ref, and the reference
-# property is otherwise unchanged. This uses Paper 1's formula exactly.
-make_gam2_formula <- function(k_spatial, k_other, ref) {
-  as.formula(paste0("sales_price ~ ",
-                    "s(coordinate_east, coordinate_north, ", "k = ", k_spatial, ", ", "pc = c(", ref[["coordinate_east"]], ", ", ref[["coordinate_north"]], ")) + ",
-                    "s(sales_date_numeric, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["sales_date_numeric"]], ") + ",
-                    "s(year_built, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["year_built"]], ") + ",
-                    "s(year_rebuilt, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["year_rebuilt"]], ") + ",
-                    "s(living_space, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["living_space"]], ") + ",
-                    "s(lot_size, k = ", k_other, ", by = municipality_type, ", "pc = ", ref[["lot_size"]], ") + ",
-                    "s(coast_distance, k = ", k_other, ", pc = ", ref[["coast_distance"]], ") + ",
-                    "s(lake_distance, k = ", k_other, ", pc = ", ref[["lake_distance"]], ") + ",
-                    "s(stream_distance, k = ", k_other, ", pc = ", ref[["stream_distance"]], ") + ",
-                    "s(road_distance, k = ", k_other, ", pc = ", ref[["road_distance"]], ") + ",
-                    "s(highway_distance, k = ", k_other, ", pc = ", ref[["highway_distance"]], ") + ",
-                    "s(train_station_distance, k = ", k_other, ", pc = ", ref[["train_station_distance"]], ") + ",
-                    "s(railway_distance, k = ", k_other, ", pc = ", ref[["railway_distance"]], ") + ",
-                    "s(windturbine_distance, k = ", k_other, ", pc = ", ref[["windturbine_distance"]], ") + ",
-                    "s(ocean_view, k = ", k_other, ", pc = ", ref[["ocean_view"]], ") + ",
-                    "s(lake_view, k = ", k_other, ", pc = ", ref[["lake_view"]], ") + ",
-                    "s(forest_size, k = ", k_other, ", pc = ", ref[["forest_size"]], ") + ",
-                    "s(number_of_bathrooms, k = 2, ", "by = municipality_type, ", "pc = ", ref[["number_of_bathrooms"]], ") + ",
-                    "house_type * municipality_type + ",
-                    "roof_type * municipality_type + ",
-                    "wall_type * municipality_type + ",
-                    "heating_type * municipality_type"))
-}
-
+# property is otherwise unchanged. This uses Paper 1's formula exactly
+# (make_gam2_formula(), defined in Section 3.2).
 scheme_temporal <- function(cutoffs = temporal_cutoffs) {
   map(seq_along(cutoffs), function(j) {
     cutoff <- cutoffs[j]
@@ -3063,4 +3082,221 @@ plot_equity
 
 ```{r Session info}
 sessionInfo()
+```
+
+
+# 11. Matched experiment: what house prices add
+
+Each lot model is fitted twice on the same lot sales. The two fits differ only
+in whether the standardized property value EV_S is included, as a log-linear
+curve. Both have one level per municipality type and the same date, lot,
+distance and view terms. The comparison is repeated for four levels of spatial
+detail and five ways of holding out lot sales:
+
+- **Random lots.** Five random folds.
+- **Developments.** Five folds of whole developments, where a development is a
+  chain of lots less than 100 m apart.
+- **Municipalities.** Five folds of whole municipalities.
+- **Buffers.** The same test lots are valued after all lot sales within 0.5, 1,
+  2 or 5 km have been removed.
+- **Forward in time.** The property model and the lot models are estimated on
+  sales before a cut-off and used for the lots sold in the following year.
+
+The functions are in `R/matched_experiment.R`. Accuracy refers to held-out lot
+sales. It is not the accuracy of land values under existing houses, which
+cannot be observed.
+
+```{r Matched setup, eval=run_matched}
+
+source(here::here("R", "matched_experiment.R"), local = knitr::knit_global())
+
+lots_matched <- matched_lots(dataset_lot_sales_cv, ev_lots, spec_main)
+lots_matched$development <- find_developments(lots_matched)
+
+c(lots = nrow(lots_matched), developments = length(unique(lots_matched$development)),
+  largest = max(table(lots_matched$development)))
+```
+
+## 11.1 Curves and matched models by hold-out design
+
+```{r Matched outer folds, eval=run_matched}
+
+splits_outer <- unlist(lapply(c("random", "development", "municipality"), outer_splits, data = lots_matched), recursive = FALSE)
+predictions_outer <- run_splits(splits_outer, lots_matched, curves = TRUE)
+
+matched_designs <- gain_by(predictions_outer, c("design", "k"))
+matched_designs
+save_table(matched_designs, "matched_designs")
+
+curve_accuracy <- predictions_outer %>%
+                  filter(model != "matched") %>%
+                  group_by(design, model) %>%
+                  group_modify(~ accuracy(.x)) %>%
+                  ungroup() %>%
+                  mutate(curve = unname(curve_forms[model])) %>%
+                  arrange(design, match(model, names(curve_forms)))
+curve_accuracy
+save_table(curve_accuracy, "matched_curves")
+
+# What regional levels cost or give: the same curve with and without them
+curve_levels <- do.call(rbind, lapply(split(predictions_outer, predictions_outer$design), function(p) {
+  rbind(cbind(design = p$design[1], curve = "Log-linear", paired_gain(p[p$model == "loglinear_levels", ], p[p$model == "loglinear", ])),
+        cbind(design = p$design[1], curve = "Smooth", paired_gain(p[p$model == "smooth_levels", ], p[p$model == "smooth", ])))
+}))
+curve_levels
+save_table(curve_levels, "matched_curve_levels")
+```
+
+## 11.2 Distance to other lot sales
+
+```{r Matched buffers, eval=run_matched, fig.width=9, fig.height=6.5}
+
+predictions_buffer <- run_splits(buffer_splits(lots_matched), lots_matched)
+matched_buffers <- gain_by(predictions_buffer, c("radius", "k"))
+matched_buffers
+save_table(matched_buffers, "matched_buffers")
+
+detail_labels <- c(`0` = "No spatial term", `25` = "Coarse (25)", `100` = "Medium (100)", `400` = "Detailed (400)")
+buffer_plot_data <- matched_buffers %>%
+                    mutate(detail = factor(detail_labels[as.character(k)], levels = detail_labels), radius = factor(radius))
+arm_labels <- c(with = "With house prices", without = "Without house prices")
+
+plot_buffer_levels <- buffer_plot_data %>%
+                      pivot_longer(c(with, without), names_to = "arm", values_to = "pm20") %>%
+                      mutate(arm = factor(arm_labels[arm], levels = arm_labels)) %>%
+                      ggplot(aes(radius, pm20, colour = arm, shape = arm, group = arm)) +
+                      geom_line(linewidth = 0.75) +
+                      geom_point(size = 2) +
+                      facet_wrap(~detail, nrow = 1) +
+                      scale_colour_manual(values = c("#2a78d6", "#eb6834"), name = NULL) +
+                      scale_shape_manual(values = c(16, 17), name = NULL) +
+                      labs(x = NULL, y = "Within 20% of the price (%)", title = "(a) Accuracy, by detail of the spatial term") +
+                      theme_minimal() +
+                      theme(legend.position = "bottom", panel.grid.minor = element_blank())
+
+plot_buffer_gain <- ggplot(buffer_plot_data, aes(radius, gain, group = 1)) +
+                    geom_hline(yintercept = 0, colour = "grey60") +
+                    geom_linerange(aes(ymin = lower, ymax = upper), colour = "grey55") +
+                    geom_line(colour = "#2a78d6", linewidth = 0.75) +
+                    geom_point(colour = "#2a78d6", size = 2) +
+                    facet_wrap(~detail, nrow = 1) +
+                    labs(x = "Distance cleared of lot sales around the held-out lots (km)",
+                         y = "Gain (percentage points)", title = "(b) Gain from adding house prices, with 95% intervals") +
+                    theme_minimal() +
+                    theme(panel.grid.minor = element_blank())
+
+plot_information <- plot_buffer_levels / plot_buffer_gain
+save_figure(plot_information, "matched_information", width = 7.5, height = 5.8)
+plot_information
+```
+
+## 11.3 Tuning inside the training data
+
+The spatial detail of each arm and the range of the distance-weighted blend are
+chosen on folds inside each training set, of the same kind as the outer folds.
+
+```{r Matched tuning, eval=run_matched}
+
+splits_tuned <- Filter(function(s) s$info$design %in% c("development", "municipality"), splits_outer)
+predictions_inner <- run_splits(inner_splits(splits_tuned, lots_matched), lots_matched)
+
+chosen_detail <- choose_detail(predictions_inner)
+chosen_detail %>% select(design, with_ev, fold, k) %>% pivot_wider(names_from = fold, values_from = k)
+save_table(chosen_detail, "matched_chosen_detail")
+
+predictions_tuned <- apply_detail(predictions_outer, chosen_detail)
+matched_tuned <- gain_by(predictions_tuned, "design")
+matched_tuned
+save_table(matched_tuned, "matched_tuned")
+
+chosen_lambda <- choose_lambda(predictions_inner, lots_matched)
+chosen_lambda
+save_table(chosen_lambda, "matched_chosen_lambda")
+predictions_blend <- apply_lambda(predictions_outer, chosen_lambda, lots_matched)
+
+# The blend against the two tuned models
+blend_comparison <- do.call(rbind, lapply(unique(predictions_blend$design), function(d) {
+  b <- predictions_blend[predictions_blend$design == d, ]
+  p <- predictions_tuned[predictions_tuned$design == d, ]
+  rbind(cbind(design = d, against = "without house prices", paired_gain(b, p[!p$with_ev, ])),
+        cbind(design = d, against = "with house prices", paired_gain(b, p[p$with_ev, ])))
+})) %>% rename(blend = with, other = without, lmape_blend = lmape_with, lmape_other = lmape_without)
+blend_comparison
+save_table(blend_comparison, "matched_blend")
+```
+
+## 11.4 Intervals that include refitting
+
+The intervals above resample municipalities and keep the fitted models. Here
+each draw also refits both arms, at the spatial detail chosen most often in
+Section 11.3. EV_S is taken as given.
+
+```{r Matched refitting, eval=run_matched}
+
+most_common <- function(x) as.numeric(names(which.max(table(x))))
+matched_refit <- do.call(rbind, lapply(names(matched_refit_draws), function(d) {
+  k <- sapply(c(FALSE, TRUE), function(a) most_common(chosen_detail$k[chosen_detail$design == d & chosen_detail$with_ev == a]))
+  refit_interval(lots_matched, d, k[1], k[2], matched_refit_draws[[d]])
+}))
+matched_refit
+save_table(matched_refit, "matched_refit")
+```
+
+## 11.5 Forward in time
+
+The property model is refitted on the sales before each cut-off with Paper 1's
+formula and basis dimensions. To run on an ordinary machine, the covariates are
+discretized. The first table compares this fast version with Paper 1's exact
+fit for the same training data (fold 1). The difference between two exact fits
+on different folds is the yardstick.
+
+```{r Matched forward, eval=run_matched}
+
+fast_check <- fast_property_x("check_fold1", dataset_property_sales_cv %>% filter(validation_set != 1),
+                              dataset_lot_sales_cv, reference_values)
+exact_x <- log(ev_lots[[ev_column(spec_main, 1)]])
+fast_property_check <- data.frame(correlation = cor(fast_check$x, exact_x), mean_difference = mean(fast_check$x - exact_x),
+                                  sd_difference = sd(fast_check$x - exact_x),
+                                  sd_between_exact_folds = mean(sapply(2:4, function(i) sd(log(ev_lots[[ev_column(spec_main, i)]]) - exact_x))),
+                                  hours = fast_check$hours)
+fast_property_check
+save_table(fast_property_check, "matched_fast_property_check")
+
+ev_forward <- parallel::mclapply(setNames(temporal_cutoffs, temporal_cutoffs), function(cutoff) {
+  ref <- reference_values
+  ref[["sales_date_numeric"]] <- cutoff
+  fast_property_x(sprintf("cutoff_%d", cutoff), dataset_property_sales_cv %>% filter(sales_date_numeric < cutoff),
+                  dataset_lot_sales_cv, ref, time_cap = cutoff)$x
+}, mc.cores = if (.Platform$OS.type == "windows") 1 else matched_property_workers, mc.preschedule = FALSE)
+
+predictions_forward <- run_splits(forward_splits(lots_matched, temporal_cutoffs, ev_forward), lots_matched)
+matched_forward <- gain_by(predictions_forward, c("design", "k"))
+matched_forward
+save_table(matched_forward, "matched_forward")
+matched_forward_by_year <- gain_by(predictions_forward, c("fold", "k"))
+save_table(matched_forward_by_year, "matched_forward_by_year")
+
+# The blend forward in time, with lambda chosen on the previous test years
+lambda_forward <- do.call(rbind, lapply(temporal_cutoffs[-1], function(year) {
+  past <- predictions_forward[predictions_forward$fold < year, ]
+  score <- sapply(matched_lambda_grid, function(l) mean(add_outcome(blend(past, l), lots_matched)$log_error))
+  data.frame(design = "forward", fold = year, lambda = matched_lambda_grid[which.min(score)])
+}))
+predictions_forward_blend <- apply_lambda(predictions_forward, lambda_forward, lots_matched)
+later <- predictions_forward[predictions_forward$fold %in% temporal_cutoffs[-1] & predictions_forward$model == "matched", ]
+forward_blend <- rbind(cbind(against = "without house prices, detailed", paired_gain(predictions_forward_blend, later[!later$with_ev & later$k == 400, ])),
+                       cbind(against = "with house prices, coarse", paired_gain(predictions_forward_blend, later[later$with_ev & later$k == 25, ])))
+lambda_forward
+forward_blend
+save_table(lambda_forward, "matched_forward_lambda")
+save_table(forward_blend, "matched_forward_blend")
+```
+
+## 11.6 Residual method with an assumed building value
+
+```{r Matched residual, eval=run_matched}
+
+residual_table <- residual_sensitivity(lots_matched)
+residual_table
+save_table(residual_table, "matched_residual")
 ```
