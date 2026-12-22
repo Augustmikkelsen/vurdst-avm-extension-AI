@@ -7,7 +7,7 @@
 #   Rscript run.R paper1-models         # fit Paper 1's property models only
 #   Rscript run.R paper2                # knit Paper 2 (needs the Paper 1 models)
 #   Rscript run.R paper2-all            # knit Paper 2 with all land models and checks
-#   Rscript run.R paper2-matched        # Paper 2's matched experiment only (Section 11)
+#   Rscript run.R paper2-matched        # Paper 2's matched experiment and standard house (Sections 11 and 12)
 #   Rscript run.R paper1                # knit the full Paper 1 notebook (slow)
 #   Rscript run.R paper1-models paper2 --force   # refit even if models exist
 #
@@ -26,7 +26,7 @@
 #                  where they would add weeks; set PAPER2_LEARNING_ALL or
 #                  PAPER2_TEMPORAL_ALL to include them. The builder's models with
 #                  a log land price stay off, because they do not converge.
-#   paper2-matched Runs only Section 11 of paper2-land/analysis.Rmd and the setup it
+#   paper2-matched Runs only Sections 11 and 12 of paper2-land/analysis.Rmd and the setup it
 #                  needs, without knitting. Uses the cached standardized values
 #                  (ev_lots.rds) if they exist, and otherwise Paper 1's models.
 #
@@ -143,8 +143,11 @@ run_paper2_matched <- function() {
   rmd <- file.path(root, "paper2-land", "analysis.Rmd")
   run_chunks(rmd, c("paths", "setup", "Load and preprocess", "Cross-validation folds"))
   if (!file.exists(file.path(dir_paper2, "saved_files_v2", "cache", "ev_lots.rds"))) run_chunks(rmd, "Load property model")
+  need_rescaling <- !file.exists(file.path(dir_paper2, "saved_files_v2", "check_rescaling_by_house.csv"))
+  if (need_rescaling) run_chunks(rmd, c("Load property model", "Prediction helpers", "Standardization", "Standardization checks"))
   run_chunks(rmd, c("Prediction helpers", "Standardization", "Standardized values", "Matched setup", "Matched outer folds", "Matched buffers",
-                    "Matched tuning", "Matched refitting", "Matched forward", "Matched residual"))
+                    "Matched tuning", "Matched refitting", "Matched forward", "Matched residual",
+                    "House setup", "House changes", "House centring", "House expensive", "House stock"))
 }
 
 knit_notebook <- function(rmd, paper) {

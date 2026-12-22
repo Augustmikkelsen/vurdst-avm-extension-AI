@@ -1,0 +1,128 @@
+# ------------------------------------------------------------------------------
+# The choice of standard house, and land values for the housing stock
+#
+# Used by Section 12 of paper2-land/analysis.Rmd, after matched_experiment.R:
+#   source(here::here("R", "standard_house.R"), local = knitr::knit_global())
+#
+# The property model is multiplicative with building effects by municipality
+# type, so another standard house multiplies EV_S by one factor per type. The
+# factors come from the rescaling check in Section 3.3.
+# ------------------------------------------------------------------------------
+
+# One row per stock property, in the same layout as matched_lots(). `value` is
+# the predicted property value. Floor and rest area are kept inside the range of
+# the lot sales, and all properties are valued at T_ref.
+stock_data <- function(stock, ev, spec, lots) {
+  stopifnot(identical(stock$obs_id, ev$obs_id))
+  out <- data.frame(t = T_ref, m = factor(as.character(stock$municipality_type), levels = municipality_type_levels),
+                    east = stock$coordinate_east / 1000, north = stock$coordinate_north / 1000,
+                    floor_area = stock$floor_area, rest_area = stock$rest_area,
+                    coverage_missing = factor(stock$coverage_missing, levels = levels(lots$coverage_missing)))
+  for (v in amenity_variables) out[[v]] <- as.numeric(stock[[v]])
+  out$x <- log(ensemble_ev(ev, spec))
+  out$value <- exp(rowMeans(log(as.matrix(ev[, paste0("ev__Model", seq_len(N))]))))
+  out$distance <- nearest_distance(lots, out)
+  clamp_areas(out, lots)
+}
+
+# Log factor by municipality type for one house (zero for the reference house)
+house_shift <- function(rescaling, h) {
+  if (h == "reference") return(setNames(numeric(length(municipality_type_levels)), municipality_type_levels))
+  r <- rescaling[rescaling$house == h, ]
+  setNames(log(r$ratio_mean), r$municipality_type)[municipality_type_levels]
+}
+
+# EV_S for another house, on the log scale (`x`), in kroner (`ev_s`), and as the
+# deviation from the municipality type's mean over `centre` (`x_centred`)
+change_house <- function(data, shift, centre) {
+  data$x <- data$x + shift[as.character(data$m)]
+  centre_means <- tapply(centre$x + shift[as.character(centre$m)], centre$m, mean)
+  data$ev_s <- exp(data$x)
+  data$x_centred <- data$x - centre_means[as.character(data$m)]
+  data
+}
+
+# Curves without date and lot terms, fitted to `d` and evaluated at `n`
+simple_curves <- list(
+  unit = function(d, n) n$ev_s + mean(d$price - d$ev_s),
+  linear = function(d, n) as.numeric(predict(lm(price ~ ev_s, data = d), n)),
+  loglinear = function(d, n) predict_response(fit_gamma("price ~ x", d), n),
+  smooth = function(d, n) predict_response(fit_gamma("price ~ s(x, k = 10)", d), n),
+  smooth_centred = function(d, n) predict_response(fit_gamma("price ~ m + s(x_centred, k = 10)", d), n),
+  loglinear_levels = function(d, n) predict_response(fit_gamma("price ~ m + x", d), n),
+  loglinear_regional = function(d, n) predict_response(fit_gamma("price ~ m + m:x", d), n),
+  regional = function(d, n) predict_response(fit_gamma("price ~ m + s(x_centred, by = m, k = 10)", d), n)
+)
+
+# Land values of the stock for every curve and house: a list of matrices with
+# one column per curve
+values_by_house <- function(lots, stock, rescaling, houses, centre = lots) {
+  lapply(setNames(houses, houses), function(h) {
+    shift <- house_shift(rescaling, h)
+    d <- change_house(lots, shift, centre); n <- change_house(stock, shift, centre)
+    vapply(simple_curves, function(curve) curve(d, n), numeric(nrow(stock)))
+  })
+}
+
+# Absolute change in per cent (log difference), leaving out non-positive values
+change_summary <- function(new, old) {
+  ok <- new > 0 & old > 0
+  change <- 100 * (exp(abs(log(new[ok] / old[ok]))) - 1)
+  data.frame(median = median(change), p90 = quantile(change, 0.9, names = FALSE), p9999 = quantile(change, 0.9999, names = FALSE),
+             not_positive = 100 * mean(old <= 0))
+}
+
+house_changes <- function(values) {
+  do.call(rbind, lapply(setdiff(names(values), "reference"), function(h) do.call(rbind, lapply(names(simple_curves), function(k) {
+    cbind(house = h, curve = k, change_summary(values[[h]][, k], values$reference[, k]))
+  }))))
+}
+
+land_shares <- function(values, m) {
+  do.call(rbind, lapply(names(values), function(h) do.call(rbind, lapply(names(simple_curves), function(k) {
+    total <- tapply(pmax(values[[h]][, k], 0), m, sum)
+    data.frame(house = h, curve = k, municipality_type = names(total), share = 100 * as.numeric(total) / sum(total))
+  }))))
+}
+
+# Slope in kroner and elasticity by municipality type (least squares)
+slopes_by_house <- function(lots, rescaling, houses) {
+  do.call(rbind, lapply(houses, function(h) {
+    d <- change_house(lots, house_shift(rescaling, h), lots)
+    do.call(rbind, lapply(municipality_type_levels, function(type) {
+      z <- d[d$m == type, ]
+      data.frame(house = h, municipality_type = type, slope = unname(coef(lm(price ~ ev_s, z))[2]),
+                 elasticity = unname(coef(lm(log(price) ~ x, z))[2]))
+    }))
+  }))
+}
+
+# How often the land value exceeds the value of the whole standard property
+exceeds_property <- function(values, stock) {
+  do.call(rbind, lapply(colnames(values), function(k) {
+    above <- values[, k] > exp(stock$x)
+    data.frame(curve = k, municipality_type = c("All", municipality_type_levels), exceeds = 100 * c(mean(above), tapply(above, stock$m, mean)))
+  }))
+}
+
+# Land values of the stock with house prices (regional curves and a coarse
+# spatial term) and without (the detailed model of lot prices)
+stock_land_values <- function(lots, stock) {
+  cached("house_stock_values", {
+    d <- change_house(lots, house_shift(NULL, "reference"), lots); n <- change_house(stock, house_shift(NULL, "reference"), lots)
+    value <- function(terms) {
+      as.numeric(predict(fit_gamma(paste("price ~", paste(c(terms, lot_terms), collapse = " + ")), d), n, type = "response",
+                         discrete = TRUE, block.size = 50000))
+    }
+    data.frame(with = value(c("m", "s(x_centred, by = m, k = 10)", "s(east, north, k = 50)")),
+               without = value(c("s(east, north, k = 400)", amenity_terms(d))))
+  })
+}
+
+stock_difference <- function(values, distance) {
+  band <- cut(distance, c(-1, 0.5, 1, 2, 5, Inf), labels = c("< 0.5", "0.5-1", "1-2", "2-5", "> 5"))
+  change <- abs(log(values$without / values$with))
+  data.frame(distance_km = levels(band), share_of_stock = 100 * as.numeric(table(band)) / length(band),
+             median_difference = 100 * as.numeric(tapply(change, band, function(x) exp(median(x)) - 1)),
+             over_50_per_cent = 100 * as.numeric(tapply(change > log(1.5), band, mean)))
+}

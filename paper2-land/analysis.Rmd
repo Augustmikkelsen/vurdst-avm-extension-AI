@@ -38,10 +38,11 @@ The notebook is organized as follows:
 9. Experiment C: validation and sensitivity
 10. Experiment D: the valuation stock
 11. Matched experiment: what house prices add
+12. The choice of standard house and the housing stock
 
 Sections 1 to 4 run by default. Sections 5 to 10 fit land models and are only
-evaluated when `run_models = TRUE`. Section 11 is evaluated when
-`run_matched = TRUE`. It holds the main results of the journal paper and can be
+evaluated when `run_models = TRUE`. Sections 11 and 12 are evaluated
+when `run_matched = TRUE`. They hold the main results of the journal paper and can be
 run without Sections 4 to 10 (`Rscript run.R paper2-matched`).
 
 
@@ -3307,4 +3308,93 @@ save_table(forward_blend, "matched_forward_blend")
 residual_table <- residual_sensitivity(lots_matched)
 residual_table
 save_table(residual_table, "matched_residual")
+```
+
+
+# 12. The choice of standard house and the housing stock
+
+Another standard house multiplies EV_S by one factor per municipality type
+(Section 3.3). A curve with a level per type, in logs, absorbs these factors.
+A national curve does not, and then the choice of house moves land value
+between regions. The curves here have no date or lot terms.
+
+```{r House setup, eval=run_matched}
+
+source(here::here("R", "standard_house.R"), local = knitr::knit_global())
+
+# Written by the rescaling check in Section 3.3, which needs Paper 1's models
+rescaling <- read.csv(file.path(dir_out, "check_rescaling_by_house.csv"))
+stock_house <- stock_data(dataset_properties, ev_stock, spec_stock, lots_matched)
+houses <- names(standard_houses)
+```
+
+## 12.1 Change of standard house
+
+```{r House changes, eval=run_matched}
+
+values_house <- values_by_house(lots_matched, stock_house, rescaling, houses)
+house_change <- house_changes(values_house)
+house_change
+save_table(house_change, "house_change")
+
+house_shares <- land_shares(values_house, stock_house$m)
+house_shares %>% filter(house %in% c("reference", "new_build")) %>% pivot_wider(names_from = house, values_from = share)
+save_table(house_shares, "house_shares")
+
+house_slopes <- slopes_by_house(lots_matched, rescaling, houses)
+house_slopes
+save_table(house_slopes, "house_slopes")
+```
+
+A common smooth curve measured from the mean of each type no longer depends on
+the house, but it depends on which mean is used.
+
+```{r House centring, eval=run_matched}
+
+values_centred_on_stock <- values_by_house(lots_matched, stock_house, rescaling, "reference", centre = stock_house)
+house_centring <- do.call(rbind, lapply(names(simple_curves), function(k) {
+  cbind(curve = k, change_summary(values_centred_on_stock$reference[, k], values_house$reference[, k]))
+}))
+house_centring
+save_table(house_centring, "house_centring")
+```
+
+## 12.2 Expensive locations
+
+With an elasticity above one, a log-linear curve ends up above the value of the
+whole property. The second table shows accuracy by municipality type for the
+held-out lots of Section 11.1.
+
+```{r House expensive, eval=run_matched}
+
+house_exceeds <- exceeds_property(values_house$reference, stock_house)
+house_exceeds %>% pivot_wider(names_from = municipality_type, values_from = exceeds)
+save_table(house_exceeds, "house_exceeds")
+
+curve_accuracy_by_type <- predictions_outer %>%
+                          filter(model != "matched") %>%
+                          mutate(municipality_type = lots_matched$m[row]) %>%
+                          group_by(design, model, municipality_type) %>%
+                          group_modify(~ accuracy(.x)) %>%
+                          ungroup()
+curve_accuracy_by_type %>% select(design, model, municipality_type, pm20) %>% pivot_wider(names_from = municipality_type, values_from = pm20)
+save_table(curve_accuracy_by_type, "house_curves_by_type")
+```
+
+## 12.3 The housing stock with and without house prices
+
+True land values are not observed for houses. The tables show how much the
+choice of method matters, not which method is right.
+
+```{r House stock, eval=run_matched}
+
+values_stock <- stock_land_values(lots_matched, stock_house)
+house_totals <- data.frame(method = names(values_stock), billion = colSums(values_stock) / 1e9,
+                           share_of_property_value = 100 * colSums(values_stock) / sum(stock_house$value))
+house_totals
+save_table(house_totals, "house_totals")
+
+house_difference <- stock_difference(values_stock, stock_house$distance)
+house_difference
+save_table(house_difference, "house_difference")
 ```

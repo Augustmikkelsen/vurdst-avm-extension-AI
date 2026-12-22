@@ -62,7 +62,7 @@ LANG=C.UTF-8 LC_ALL=C.UTF-8 Rscript run.R paper1-models paper2 2>&1 | tee output
 | `paper1` | Knits the full Paper I notebook (all three model sets, figures, diagnostics, basis study). Slow. | `output/paper1/` |
 | `paper2` | Knits the Paper II notebook. By default only setup and data diagnostics run. | `output/paper2/` |
 | `paper2-all` | Knits the Paper II notebook with all land models and with temporal and buffer validation. Slow; cached results are reused. | `output/paper2/` |
-| `paper2-matched` | Runs only Section 11 of the Paper II notebook: lot models with and without the standardized value, compared on held-out lot sales. Several hours; every fit is cached, so an interrupted run resumes. | `output/paper2/saved_files_v2/matched_*.csv` |
+| `paper2-matched` | Runs only Sections 11 and 12 of the Paper II notebook: lot models with and without the standardized value, compared on held-out lot sales, and the effect of the choice of standard house on the land values of the housing stock. Several hours; every fit is cached, so an interrupted run resumes. | `output/paper2/saved_files_v2/matched_*.csv` and `house_*.csv` |
 
 Environment variables:
 
@@ -78,7 +78,7 @@ Environment variables:
 - `Rscript run.R paper2-all` sets `PAPER2_RUN_MODELS`, `PAPER2_RUN_TEMPORAL` and `PAPER2_RUN_BUFFER` to `TRUE` and knits the notebook (`PAPER2_RUN_BUILDER_LOG` stays off).
 - `Rscript run.R paper2-matched` sets `PAPER2_RUN_MATCHED` to `TRUE` and runs the chunks without knitting. `PAPER2_MATCHED_WORKERS` (default 4) is the
   number of parallel lot-model fits, and `PAPER2_MATCHED_PROPERTY_WORKERS` (default 2) the number of parallel refits of the property model in the forward
-  test, which need about 6 GB of memory each. The target reads the standardized values cached by the Paper II notebook and needs Paper I's fitted models only if that cache is missing.
+  test, which need about 6 GB of memory each. The target reads the standardized values cached by the Paper II notebook and the table `check_rescaling_by_house.csv` from Section 3.3, and needs Paper I's fitted models only if they are missing.
   To start from scratch, delete `output/paper2/saved_files_v2/cache/matched_*.rds`.
 
 **Requirements**
