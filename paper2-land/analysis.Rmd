@@ -3096,7 +3096,9 @@ detail and five ways of holding out lot sales:
 - **Random lots.** Five random folds.
 - **Developments.** Five folds of whole developments, where a development is a
   chain of lots less than 100 m apart.
-- **Municipalities.** Five folds of whole municipalities.
+- **Municipalities.** Five folds of whole municipalities. The lot models see no
+  lot sales from the held-out municipalities. House sales from them still enter
+  EV_S.
 - **Buffers.** The same test lots are valued after all lot sales within 0.5, 1,
   2 or 5 km have been removed.
 - **Forward in time.** The property model and the lot models are estimated on
@@ -3118,6 +3120,10 @@ c(lots = nrow(lots_matched), developments = length(unique(lots_matched$developme
 ```
 
 ## 11.1 Curves and matched models by hold-out design
+
+These comparisons fix the spatial detail in advance and use the same detail in
+both arms. Section 11.3 instead lets each arm choose its own detail inside the
+training data. The two answer different questions and are reported separately.
 
 ```{r Matched outer folds, eval=run_matched}
 
@@ -3162,15 +3168,17 @@ buffer_plot_data <- matched_buffers %>%
 arm_labels <- c(with = "With house prices", without = "Without house prices")
 
 plot_buffer_levels <- buffer_plot_data %>%
-                      pivot_longer(c(with, without), names_to = "arm", values_to = "pm20") %>%
+                      { rbind(transmute(., detail, radius, arm = "with", pm20 = with, low = with_lower, high = with_upper),
+                              transmute(., detail, radius, arm = "without", pm20 = without, low = without_lower, high = without_upper)) } %>%
                       mutate(arm = factor(arm_labels[arm], levels = arm_labels)) %>%
                       ggplot(aes(radius, pm20, colour = arm, shape = arm, group = arm)) +
-                      geom_line(linewidth = 0.75) +
-                      geom_point(size = 2) +
+                      geom_linerange(aes(ymin = low, ymax = high), alpha = 0.45, position = position_dodge(0.35)) +
+                      geom_line(linewidth = 0.75, position = position_dodge(0.35)) +
+                      geom_point(size = 2, position = position_dodge(0.35)) +
                       facet_wrap(~detail, nrow = 1) +
                       scale_colour_manual(values = c("#2a78d6", "#eb6834"), name = NULL) +
                       scale_shape_manual(values = c(16, 17), name = NULL) +
-                      labs(x = NULL, y = "Within 20% of the price (%)", title = "(a) Accuracy, by detail of the spatial term") +
+                      labs(x = NULL, y = "Within 20% of the price (%)", title = "(a) Accuracy with and without house prices, by detail of the spatial term") +
                       theme_minimal() +
                       theme(legend.position = "bottom", panel.grid.minor = element_blank())
 
@@ -3181,7 +3189,7 @@ plot_buffer_gain <- ggplot(buffer_plot_data, aes(radius, gain, group = 1)) +
                     geom_point(colour = "#2a78d6", size = 2) +
                     facet_wrap(~detail, nrow = 1) +
                     labs(x = "Distance cleared of lot sales around the held-out lots (km)",
-                         y = "Gain (percentage points)", title = "(b) Gain from adding house prices, with 95% intervals") +
+                         y = "Gain (percentage points)", title = "(b) Difference between the two, with 95% intervals") +
                     theme_minimal() +
                     theme(panel.grid.minor = element_blank())
 

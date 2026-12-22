@@ -284,16 +284,20 @@ apply_detail <- function(outer, chosen) {
   merge(outer[outer$model == "matched", ], chosen[c("design", "fold", "with_ev", "k")], by = c("design", "fold", "with_ev", "k"))
 }
 
-# Paired gain from EV_S. The interval resamples municipalities and holds the
-# fitted models fixed.
+# Paired gain from EV_S. The intervals resample municipalities and hold the
+# fitted models fixed. `without_lower` etc. are intervals for each arm on its
+# own; only `lower` and `upper` say whether the arms differ.
 paired_gain <- function(a, b, draws = 999, seed = 6) {
   pair <- merge(a[c("row", "fold", "municipality", "hit", "log_error")], b[c("row", "fold", "hit", "log_error")],
                 by = c("row", "fold"), suffixes = c("_a", "_b"))
-  total <- rowsum(cbind(gain = pair$hit_a - pair$hit_b, n = 1), pair$municipality)
+  total <- rowsum(cbind(with = pair$hit_a, without = pair$hit_b, n = 1), pair$municipality)
   set.seed(seed)
-  boot <- replicate(draws, { s <- colSums(total[sample(nrow(total), replace = TRUE), ]); s[["gain"]] / s[["n"]] })
+  boot <- replicate(draws, { s <- colSums(total[sample(nrow(total), replace = TRUE), ]); s[c("with", "without")] / s[["n"]] })
+  interval <- function(x) quantile(x, c(0.025, 0.975), names = FALSE)
+  gain <- interval(boot["with", ] - boot["without", ]); with <- interval(boot["with", ]); without <- interval(boot["without", ])
   data.frame(n = nrow(pair), without = mean(pair$hit_b), with = mean(pair$hit_a), gain = mean(pair$hit_a - pair$hit_b),
-             lower = quantile(boot, 0.025, names = FALSE), upper = quantile(boot, 0.975, names = FALSE),
+             lower = gain[1], upper = gain[2], without_lower = without[1], without_upper = without[2],
+             with_lower = with[1], with_upper = with[2],
              lmape_without = mean(pair$log_error_b), lmape_with = mean(pair$log_error_a))
 }
 
