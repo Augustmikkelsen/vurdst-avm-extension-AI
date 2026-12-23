@@ -7,6 +7,7 @@
 #   Rscript run.R paper1-models         # fit Paper 1's property models only
 #   Rscript run.R paper2                # knit Paper 2 (needs the Paper 1 models)
 #   Rscript run.R paper2-all            # knit Paper 2 with all land models and checks
+#   Rscript run.R paper2-matched        # Paper 2's matched experiment and standard house (Sections 11 and 12)
 #   Rscript run.R paper1                # knit the full Paper 1 notebook (slow)
 #   Rscript run.R paper1-models paper2 --force   # refit even if models exist
 #
@@ -25,6 +26,9 @@
 #                  where they would add weeks; set PAPER2_LEARNING_ALL or
 #                  PAPER2_TEMPORAL_ALL to include them. The builder's models with
 #                  a log land price stay off, because they do not converge.
+#   paper2-matched Runs only Sections 11 and 12 of paper2-land/analysis.Rmd and the setup it
+#                  needs, without knitting. Uses the cached standardized values
+#                  (ev_lots.rds) if they exist, and otherwise Paper 1's models.
 #
 # Environment variables
 #   AVM_WORKERS         Number of folds fitted in parallel (default 4). Each fold
@@ -34,6 +38,11 @@
 #                       as the main R process.
 #   AVM_FORMAT          "html" (default) or "pdf" (needs LaTeX).
 #   PAPER2_RUN_MODELS   "TRUE" to fit the Paper 2 land models (Sections 5-10).
+#   PAPER2_RUN_MATCHED  "TRUE" to include the matched experiment (Section 11) when
+#                       knitting Paper 2.
+#   PAPER2_MATCHED_WORKERS, PAPER2_MATCHED_PROPERTY_WORKERS  Parallel processes for
+#                       the lot models (default 4) and for the refits of the
+#                       property model (default 2) in Section 11.
 #   PAPER2_LEARNING_ALL "TRUE" to include A4, A5 and A6 in the learning curve.
 #   PAPER2_TEMPORAL_ALL "TRUE" to include A4, A5 and A6 in temporal CV.
 #   PAPER2_RUN_BUILDER_LOG "TRUE" to also fit the builder's models with a
@@ -48,7 +57,7 @@ force <- "--force" %in% args
 targets <- setdiff(args, "--force")
 if (length(targets) == 0) targets <- c("paper1-models", "paper2")
 
-valid <- c("paper1-models", "paper1", "paper2", "paper2-all")
+valid <- c("paper1-models", "paper1", "paper2", "paper2-all", "paper2-matched")
 if (!all(targets %in% valid)) stop("Unknown target(s): ", paste(setdiff(targets, valid), collapse = ", "),
                                    ". Valid targets: ", paste(valid, collapse = ", "))
 
@@ -125,6 +134,22 @@ fit_paper1_models <- function() {
   future::plan(future::sequential)
 }
 
+run_paper2_matched <- function() {
+  Sys.setenv(PAPER2_RUN_MATCHED = "TRUE")
+  dir_paper2 <- file.path(root, "output", "paper2")
+  dir.create(dir_paper2, recursive = TRUE, showWarnings = FALSE)
+  old_wd <- setwd(dir_paper2)
+  on.exit(setwd(old_wd), add = TRUE)
+  rmd <- file.path(root, "paper2-land", "analysis.Rmd")
+  run_chunks(rmd, c("paths", "setup", "Load and preprocess", "Cross-validation folds"))
+  if (!file.exists(file.path(dir_paper2, "saved_files_v2", "cache", "ev_lots.rds"))) run_chunks(rmd, "Load property model")
+  need_rescaling <- !file.exists(file.path(dir_paper2, "saved_files_v2", "check_rescaling_by_house.csv"))
+  if (need_rescaling) run_chunks(rmd, c("Load property model", "Prediction helpers", "Standardization", "Standardization checks"))
+  run_chunks(rmd, c("Prediction helpers", "Standardization", "Standardized values", "Matched setup", "Matched outer folds", "Matched buffers", "Matched random removal", "Matched information",
+                    "Matched tuning", "Matched refitting", "Matched forward", "Matched residual",
+                    "House setup", "House changes", "House centring", "House expensive", "House stock", "House cost"))
+}
+
 knit_notebook <- function(rmd, paper) {
   out_dir <- file.path(root, "output", paper)
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
@@ -143,6 +168,7 @@ for (target in targets) {
   switch(target,
          "paper1-models" = fit_paper1_models(),
          "paper1" = knit_notebook("paper1-gam/analysis.Rmd", "paper1"),
+         "paper2-matched" = run_paper2_matched(),
          "paper2" = ,
          "paper2-all" = {
            if (!file.exists(file.path(root, "output", "paper1", "saved_files", "models_gam2.rds"))) {
