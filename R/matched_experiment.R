@@ -138,7 +138,8 @@ predict_matched <- function(training, test, k, with_ev) {
 # Curves from fixed to flexible form, all with the same date and lot terms.
 # The first two are fitted by least squares in kroner.
 curve_forms <- c(unit = "Unit slope", linear = "Linear", loglinear = "Log-linear",
-                 loglinear_levels = "Log-linear, regional levels", smooth = "Smooth",
+                 loglinear_levels = "Log-linear, regional levels",
+                 loglinear_regional = "Log-linear, regional levels and elasticities", smooth = "Smooth",
                  smooth_levels = "Smooth, regional levels", regional = "Regional curves",
                  regional_spatial = "Regional curves, coarse spatial term")
 
@@ -157,6 +158,7 @@ predict_curve <- function(training, test, form) {
          linear = kroner(paste("price ~ ev_s +", lot_terms)),
          loglinear = loglink("x"),
          loglinear_levels = loglink("m", "x"),
+         loglinear_regional = loglink("m", "m:x"),
          smooth = loglink("s(x, k = 10)"),
          smooth_levels = loglink("m", "s(xc, k = 10)"),
          regional = loglink("m", "s(xc, by = m, k = 10)"),
@@ -168,19 +170,20 @@ predict_curve <- function(training, test, form) {
 # ------------------------------------------------------------------------------
 
 # A split is a list with `key`, `training` and `test` (row numbers), `info`
-# (columns added to the result) and, if EV_S is not the main one, `x`.
-run_split <- function(split, data, spatial_grid = matched_spatial_grid, curves = FALSE) {
+# (columns added to the result) and, if EV_S is not the main one, `x`. Set
+# `spatial_grid` to NULL to run only the curves named in `curves`.
+run_split <- function(split, data, spatial_grid = matched_spatial_grid, curves = NULL) {
   cached(paste0("matched_", split$key), {
     if (!is.null(split$x)) data$x <- split$x
     training <- data[split$training, ]
     test <- data[split$test, ]
     if (!is.null(split$time_cap)) test$t <- pmin(test$t, max(training$t))
-    grid <- expand.grid(with_ev = c(FALSE, TRUE), k = spatial_grid)
+    grid <- expand.grid(with_ev = c(FALSE, TRUE), k = as.numeric(spatial_grid))
     out <- do.call(rbind, lapply(seq_len(nrow(grid)), function(i) {
       data.frame(row = test$row, model = "matched", k = grid$k[i], with_ev = grid$with_ev[i],
                  prediction = predict_matched(training, test, grid$k[i], grid$with_ev[i]))
     }))
-    if (curves) out <- rbind(out, do.call(rbind, lapply(names(curve_forms), function(f) {
+    if (length(curves) > 0) out <- rbind(out, do.call(rbind, lapply(curves, function(f) {
       data.frame(row = test$row, model = f, k = NA, with_ev = TRUE, prediction = predict_curve(training, test, f))
     })))
     out$distance <- nearest_distance(training, test)[match(out$row, test$row)]
@@ -206,9 +209,9 @@ add_outcome <- function(predictions, data) {
   predictions
 }
 
-outer_splits <- function(data, design, n_folds = 5, seed = 2026) {
+outer_splits <- function(data, design, n_folds = 5, seed = 2026, label = "outer") {
   fold <- group_folds(data, design_groups(data, design), n_folds, seed)
-  lapply(seq_len(n_folds), function(i) list(key = sprintf("outer_%s_%d", design, i), training = which(fold != i),
+  lapply(seq_len(n_folds), function(i) list(key = sprintf("%s_%s_%d", label, design, i), training = which(fold != i),
                                             test = which(fold == i), info = list(design = design, fold = i)))
 }
 
@@ -235,6 +238,40 @@ buffer_splits <- function(data, radii = c(0, 0.5, 1, 2, 5), rounds = 20, n_test 
                                    training = setdiff(which(b == 0 | distance > b), test), test = test,
                                    info = list(design = "buffer", fold = r, radius = b)))
   }), recursive = FALSE)
+}
+
+# The control for the buffers: the same test lots, but the lots removed from
+# training are drawn at random. Their number is the same as in the buffer split.
+random_removal_splits <- function(splits, data, seed = 78) {
+  splits <- Filter(function(s) s$info$radius > 0, splits)
+  lapply(splits, function(s) {
+    set.seed(seed + 100 * s$info$fold + round(2 * s$info$radius))
+    s$training <- sort(sample(setdiff(seq_len(nrow(data)), s$test), length(s$training)))
+    s$key <- sub("buffer", "buffer_random", s$key)
+    s$info$design <- "random_removal"
+    s
+  })
+}
+
+# How much larger the gain from EV_S is when nearby lots are removed than when
+# as many lots are removed at random (paired by test lot, municipalities resampled)
+gain_contrast <- function(near, random, by = c("radius", "k"), draws = 999, seed = 6) {
+  id <- c(by, "fold", "row")
+  gains <- function(p) {
+    p <- p[p$model == "matched", ]
+    a <- p[p$with_ev, c(id, "municipality", "hit")]; b <- p[!p$with_ev, c(id, "hit")]
+    m <- merge(a, b, by = id, suffixes = c("_a", "_b"))
+    m$gain <- m$hit_a - m$hit_b
+    m[c(id, "municipality", "gain")]
+  }
+  both <- merge(gains(near), gains(random), by = c(id, "municipality"), suffixes = c("_near", "_random"))
+  do.call(rbind, lapply(split(both, both[by], drop = TRUE), function(p) {
+    total <- rowsum(cbind(p$gain_near - p$gain_random, 1), p$municipality)
+    set.seed(seed)
+    boot <- replicate(draws, { s <- colSums(total[sample(nrow(total), replace = TRUE), ]); s[1] / s[2] })
+    cbind(p[1, by, drop = FALSE], gain_near = mean(p$gain_near), gain_random = mean(p$gain_random),
+          difference = mean(p$gain_near - p$gain_random), lower = quantile(boot, 0.025, names = FALSE), upper = quantile(boot, 0.975, names = FALSE))
+  }))
 }
 
 # Forward in time: everything, including the property model, is estimated on
@@ -293,16 +330,18 @@ apply_detail <- function(outer, chosen) {
 paired_gain <- function(a, b, draws = 999, seed = 6) {
   pair <- merge(a[c("row", "fold", "municipality", "hit", "log_error")], b[c("row", "fold", "hit", "log_error")],
                 by = c("row", "fold"), suffixes = c("_a", "_b"))
-  total <- rowsum(cbind(with = pair$hit_a, without = pair$hit_b, error = pair$log_error_a - pair$log_error_b, n = 1), pair$municipality)
+  both <- !is.na(pair$log_error_a) & !is.na(pair$log_error_b)  # non-positive predictions have no log error
+  total <- rowsum(cbind(with = pair$hit_a, without = pair$hit_b, error = ifelse(both, pair$log_error_a - pair$log_error_b, 0), n = 1, n_error = both),
+                  pair$municipality)
   set.seed(seed)
-  boot <- replicate(draws, { s <- colSums(total[sample(nrow(total), replace = TRUE), ]); s[c("with", "without", "error")] / s[["n"]] })
+  boot <- replicate(draws, { s <- colSums(total[sample(nrow(total), replace = TRUE), ]); s[c("with", "without", "error")] / s[c("n", "n", "n_error")] })
   interval <- function(x) quantile(x, c(0.025, 0.975), names = FALSE)
   gain <- interval(boot["with", ] - boot["without", ]); with <- interval(boot["with", ]); without <- interval(boot["without", ])
   error <- interval(boot["error", ])
   data.frame(n = nrow(pair), without = mean(pair$hit_b), with = mean(pair$hit_a), gain = mean(pair$hit_a - pair$hit_b),
              lower = gain[1], upper = gain[2], without_lower = without[1], without_upper = without[2],
              with_lower = with[1], with_upper = with[2],
-             lmape_without = mean(pair$log_error_b), lmape_with = mean(pair$log_error_a),
+             lmape_without = mean(pair$log_error_b[both]), lmape_with = mean(pair$log_error_a[both]),
              lmape_change_lower = error[1], lmape_change_upper = error[2])
 }
 
@@ -355,38 +394,93 @@ apply_lambda <- function(outer, chosen, data) {
 # Intervals that include refitting
 # ------------------------------------------------------------------------------
 
-# Each draw resamples municipalities, keeps every municipality or development
-# in one fold, refits both arms and values the held-out lots again. EV_S is
-# taken as given, so uncertainty in the property model is not included.
+# Each draw resamples municipalities within municipality type. All copies of a
+# municipality, and all lots of a development, stay in one fold, so no lot is
+# in both training and test. EV_S is taken as given, so uncertainty in the
+# property model is not included.
+resample_municipalities <- function(draw, data) {
+  set.seed(1000 + draw)
+  towns <- unlist(lapply(split(data$municipality, data$m), function(x) { u <- unique(x); u[sample.int(length(u), replace = TRUE)] }))
+  rows <- split(data$row, data$municipality)
+  do.call(rbind, lapply(seq_along(towns), function(i) data[rows[[towns[i]]], ]))
+}
+
+resample_folds <- function(sample_data, design, n_folds, seed) {
+  fold <- group_folds(sample_data, design_groups(sample_data, design), n_folds, seed)
+  stopifnot(all(tapply(fold, sample_data$row, function(f) length(unique(f))) == 1),
+            all(tapply(fold, design_groups(sample_data, design), function(f) length(unique(f))) == 1))
+  fold
+}
+
+# Predictions of one arm for the rows of `test` whose municipality type occurs
+# in `training`; the other rows are NA
+predict_draw <- function(training, test, k, with_ev) {
+  training$m <- factor(training$m)
+  keep <- test$m %in% levels(training$m)
+  out <- rep(NA_real_, nrow(test))
+  if (any(keep)) out[keep] <- predict_matched(training, test[keep, ], k, with_ev)
+  out
+}
+
+# Refit with the spatial detail of each arm given
 refit_draw <- function(draw, data, design, k_without, k_with, n_folds = 5) {
   cached(sprintf("matched_refit_%s_%03d", design, draw), {
-    set.seed(1000 + draw)
-    towns <- unlist(lapply(split(data$municipality, data$m), function(x) { u <- unique(x); u[sample.int(length(u), replace = TRUE)] }))
-    rows <- split(data$row, data$municipality)
-    copies <- lapply(seq_along(towns), function(i) data[rows[[towns[i]]], ])
-    sample_data <- do.call(rbind, copies)
-    fold <- group_folds(sample_data, design_groups(sample_data, design), n_folds, 2000 + draw)
+    sample_data <- resample_municipalities(draw, data)
+    fold <- resample_folds(sample_data, design, n_folds, 2000 + draw)
     hit <- matrix(NA_real_, nrow(sample_data), 2)
     for (i in seq_len(n_folds)) {
       training <- sample_data[fold != i, ]; test <- sample_data[fold == i, ]
       if (nrow(test) == 0) next
-      training$m <- factor(training$m); keep <- test$m %in% levels(training$m)
       for (arm in 1:2) {
-        p <- predict_matched(training, test[keep, ], c(k_without, k_with)[arm], arm == 2)
-        hit[which(fold == i)[keep], arm] <- 100 * (abs(p / test$price[keep] - 1) <= 0.2)
+        p <- predict_draw(training, test, c(k_without, k_with)[arm], arm == 2)
+        hit[fold == i, arm] <- 100 * (abs(p / test$price - 1) <= 0.2)
       }
     }
     data.frame(draw = draw, without = mean(hit[, 1], na.rm = TRUE), with = mean(hit[, 2], na.rm = TRUE))
   })
 }
 
-refit_interval <- function(data, design, k_without, k_with, draws, workers = matched_workers) {
-  if (.Platform$OS.type == "windows") workers <- 1
-  out <- do.call(rbind, parallel::mclapply(seq_len(draws), refit_draw, data = data, design = design, k_without = k_without,
-                                           k_with = k_with, mc.cores = workers, mc.preschedule = FALSE))
-  gain <- out$with - out$without
-  data.frame(design = design, k_without = k_without, k_with = k_with, draws = nrow(out), gain_mean = mean(gain),
+# Refit and choose the spatial detail of each arm again on inner folds, as in
+# Section 11.3
+retune_draw <- function(draw, data, design, grid, n_folds = 5, n_inner = 4) {
+  cached(sprintf("matched_retune_%s_%03d", design, draw), {
+    sample_data <- resample_municipalities(draw, data)
+    fold <- resample_folds(sample_data, design, n_folds, 2000 + draw)
+    out <- do.call(rbind, lapply(seq_len(n_folds), function(i) {
+      training <- sample_data[fold != i, ]; test <- sample_data[fold == i, ]
+      inner <- resample_folds(training, design, n_inner, 3000 + 10 * draw + i)
+      do.call(rbind, lapply(c(FALSE, TRUE), function(with_ev) {
+        error <- vapply(grid, function(k) {
+          mean(unlist(lapply(seq_len(n_inner), function(j) {
+            test_inner <- training[inner == j, ]
+            abs(log(predict_draw(training[inner != j, ], test_inner, k, with_ev) / test_inner$price))
+          })), na.rm = TRUE)
+        }, numeric(1))
+        k <- grid[which.min(error)]
+        p <- predict_draw(training, test, k, with_ev)
+        data.frame(fold = i, with_ev = with_ev, k = k, hits = sum(100 * (abs(p / test$price - 1) <= 0.2), na.rm = TRUE), n = sum(!is.na(p)))
+      }))
+    }))
+    pm20 <- tapply(out$hits, out$with_ev, sum) / tapply(out$n, out$with_ev, sum)
+    data.frame(draw = draw, without = pm20[["FALSE"]], with = pm20[["TRUE"]],
+               k_without = paste(out$k[!out$with_ev], collapse = " "), k_with = paste(out$k[out$with_ev], collapse = " "))
+  })
+}
+
+# Mean and percentile interval of the gain over the draws, next to the
+# `estimate` from the original sample for the same pair of models
+refit_summary <- function(draws, estimate) {
+  gain <- draws$with - draws$without
+  data.frame(draws = nrow(draws), estimate = estimate, without_mean = mean(draws$without), with_mean = mean(draws$with), gain_mean = mean(gain),
              lower = quantile(gain, 0.025, names = FALSE), upper = quantile(gain, 0.975, names = FALSE))
+}
+
+run_draws <- function(draws, f, ..., workers = matched_workers) {
+  if (.Platform$OS.type == "windows") workers <- 1
+  out <- parallel::mclapply(seq_len(draws), f, ..., mc.cores = workers, mc.preschedule = FALSE)
+  failed <- vapply(out, inherits, logical(1), "try-error")
+  if (any(failed)) stop("Failed draws: ", paste(which(failed), collapse = ", "), "\n", out[[which(failed)[1]]])
+  do.call(rbind, out)
 }
 
 # ------------------------------------------------------------------------------

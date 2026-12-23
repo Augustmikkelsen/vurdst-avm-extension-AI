@@ -175,6 +175,8 @@ min_lots_per_segment <- 50  # floor on training lots per municipality type in th
 matched_spatial_grid <- c(0, 25, 100, 400)
 matched_lambda_grid <- c(0, 0.1, 0.25, 0.5, 1, 2, 5)
 matched_refit_draws <- c(municipality = 300, development = 100)
+matched_retune_draws <- 100
+matched_retune_grid <- c(0, 25, 100)
 matched_workers <- as.integer(Sys.getenv("PAPER2_MATCHED_WORKERS", "4"))
 matched_property_workers <- as.integer(Sys.getenv("PAPER2_MATCHED_PROPERTY_WORKERS", "2"))  # refits of the property model, about 6 GB each
 
@@ -3129,7 +3131,10 @@ training data. The two answer different questions and are reported separately.
 ```{r Matched outer folds, eval=run_matched}
 
 splits_outer <- unlist(lapply(c("random", "development", "municipality"), outer_splits, data = lots_matched), recursive = FALSE)
-predictions_outer <- run_splits(splits_outer, lots_matched, curves = TRUE)
+predictions_outer <- run_splits(splits_outer, lots_matched, curves = setdiff(names(curve_forms), "loglinear_regional"))
+# The curve with regional elasticities has its own cache files, on the same folds
+splits_elasticity <- unlist(lapply(c("random", "development", "municipality"), outer_splits, data = lots_matched, label = "elasticity"), recursive = FALSE)
+predictions_outer <- rbind(predictions_outer, run_splits(splits_elasticity, lots_matched, spatial_grid = NULL, curves = "loglinear_regional"))
 
 matched_designs <- gain_by(predictions_outer, c("design", "k"))
 matched_designs
@@ -3152,16 +3157,60 @@ curve_levels <- do.call(rbind, lapply(split(predictions_outer, predictions_outer
 }))
 curve_levels
 save_table(curve_levels, "matched_curve_levels")
+
+# Regional elasticities against one elasticity, in the country and by municipality type
+elasticity_comparison <- do.call(rbind, lapply(split(predictions_outer, predictions_outer$design), function(p) {
+  p$type <- as.character(lots_matched$m[p$row])
+  do.call(rbind, lapply(c("All", municipality_type_levels), function(type) {
+    q <- if (type == "All") p else p[p$type == type, ]
+    do.call(rbind, lapply(c("loglinear_levels", "loglinear", "unit"), function(other) {
+      cbind(design = p$design[1], municipality_type = type, against = other,
+            municipalities = length(unique(q$municipality)), paired_gain(q[q$model == "loglinear_regional", ], q[q$model == other, ]))
+    }))
+  }))
+})) %>% rename(regional = with, other = without, lmape_regional = lmape_with, lmape_other = lmape_without)
+elasticity_comparison %>% filter(municipality_type %in% c("All", "Capital")) %>% select(design, municipality_type, against, n, regional, other, gain, lower, upper)
+save_table(elasticity_comparison, "matched_elasticities")
 ```
 
 ## 11.2 Distance to other lot sales
 
 ```{r Matched buffers, eval=run_matched, fig.width=9, fig.height=6.5}
 
-predictions_buffer <- run_splits(buffer_splits(lots_matched), lots_matched)
+splits_buffer <- buffer_splits(lots_matched)
+predictions_buffer <- run_splits(splits_buffer, lots_matched)
 matched_buffers <- gain_by(predictions_buffer, c("radius", "k"))
 matched_buffers
 save_table(matched_buffers, "matched_buffers")
+```
+
+Removing nearby lots also makes the training sample smaller. The control
+removes the same number of lots at random, for the same test lots, so that the
+two effects can be told apart.
+
+```{r Matched random removal, eval=run_matched}
+
+splits_random_removal <- random_removal_splits(splits_buffer, lots_matched)
+stopifnot(all(mapply(function(a, b) length(a$training) == length(b$training) && identical(a$test, b$test),
+                     Filter(function(s) s$info$radius > 0, splits_buffer), splits_random_removal)))
+predictions_random_removal <- run_splits(splits_random_removal, lots_matched)
+matched_random_removal <- gain_by(predictions_random_removal, c("radius", "k"))
+matched_random_removal
+save_table(matched_random_removal, "matched_random_removal")
+
+removal_contrast <- gain_contrast(predictions_buffer[predictions_buffer$radius > 0, ], predictions_random_removal)
+removal_contrast
+save_table(removal_contrast, "matched_removal_contrast")
+
+training_counts <- do.call(rbind, lapply(splits_buffer, function(s) data.frame(radius = s$info$radius, training = length(s$training),
+                                                                               municipalities = length(unique(lots_matched$municipality[s$training]))))) %>%
+                   group_by(radius) %>%
+                   summarise(mean = mean(training), min = min(training), max = max(training), municipalities = mean(municipalities), .groups = "drop")
+training_counts
+save_table(training_counts, "matched_training_counts")
+```
+
+```{r Matched information, eval=run_matched, fig.width=9, fig.height=6.5}
 
 detail_labels <- c(`0` = "No spatial term", `25` = "Coarse (25)", `100` = "Medium (100)", `400` = "Detailed (400)")
 buffer_plot_data <- matched_buffers %>%
@@ -3183,16 +3232,26 @@ plot_buffer_levels <- buffer_plot_data %>%
                       theme_minimal() +
                       theme(legend.position = "bottom", panel.grid.minor = element_blank())
 
-plot_buffer_gain <- ggplot(buffer_plot_data, aes(radius, gain, group = 1)) +
+# At zero kilometres nothing is removed, and the two kinds of removal coincide
+removal_labels <- c("Lot sales within the distance removed", "Same number removed at random")
+gain_plot_data <- rbind(transform(matched_buffers, removal = removal_labels[1]),
+                        transform(matched_buffers[matched_buffers$radius == 0, ], removal = removal_labels[2]),
+                        transform(matched_random_removal, removal = removal_labels[2])) %>%
+                  mutate(detail = factor(detail_labels[as.character(k)], levels = detail_labels), radius = factor(radius),
+                         removal = factor(removal, levels = removal_labels))
+plot_buffer_gain <- ggplot(gain_plot_data, aes(radius, gain, colour = removal, shape = removal, linetype = removal, group = removal)) +
                     geom_hline(yintercept = 0, colour = "grey60") +
-                    geom_linerange(aes(ymin = lower, ymax = upper), colour = "grey55") +
-                    geom_line(colour = "#2a78d6", linewidth = 0.75) +
-                    geom_point(colour = "#2a78d6", size = 2) +
+                    geom_linerange(aes(ymin = lower, ymax = upper), alpha = 0.45, linetype = "solid", position = position_dodge(0.35)) +
+                    geom_line(linewidth = 0.75, position = position_dodge(0.35)) +
+                    geom_point(size = 2, position = position_dodge(0.35)) +
                     facet_wrap(~detail, nrow = 1) +
+                    scale_colour_manual(values = c("#222222", "#8a8a8a"), name = NULL) +
+                    scale_shape_manual(values = c(16, 1), name = NULL) +
+                    scale_linetype_manual(values = c("solid", "42"), name = NULL) +
                     labs(x = "Distance cleared of lot sales around the held-out lots (km)",
                          y = "Gain (percentage points)", title = "(b) Difference between the two, with 95% intervals") +
                     theme_minimal() +
-                    theme(panel.grid.minor = element_blank())
+                    theme(legend.position = "bottom", panel.grid.minor = element_blank())
 
 plot_information <- plot_buffer_levels / plot_buffer_gain
 save_figure(plot_information, "matched_information", width = 7.5, height = 5.8)
@@ -3238,17 +3297,32 @@ save_table(blend_comparison, "matched_blend")
 
 The intervals above resample municipalities and keep the fitted models. Here
 each draw also refits both arms, at the spatial detail chosen most often in
-Section 11.3. EV_S is taken as given.
+Section 11.3. These intervals belong to the fixed comparison at that detail,
+not to the tuned comparison. EV_S is taken as given.
+
+For municipalities a second set of draws also chooses the detail again on inner
+folds, so the interval belongs to the tuned comparison. The detailed spatial
+term is left out of the grid there: it is never chosen in Section 11.3, and it
+would take most of the computing time.
 
 ```{r Matched refitting, eval=run_matched}
 
 most_common <- function(x) as.numeric(names(which.max(table(x))))
 matched_refit <- do.call(rbind, lapply(names(matched_refit_draws), function(d) {
   k <- sapply(c(FALSE, TRUE), function(a) most_common(chosen_detail$k[chosen_detail$design == d & chosen_detail$with_ev == a]))
-  refit_interval(lots_matched, d, k[1], k[2], matched_refit_draws[[d]])
+  p <- predictions_outer[predictions_outer$design == d & predictions_outer$model == "matched", ]
+  estimate <- mean(p$hit[p$with_ev & p$k == k[2]]) - mean(p$hit[!p$with_ev & p$k == k[1]])
+  draws <- run_draws(matched_refit_draws[[d]], refit_draw, data = lots_matched, design = d, k_without = k[1], k_with = k[2])
+  cbind(design = d, detail = "fixed", k_without = k[1], k_with = k[2], refit_summary(draws, estimate))
 }))
+retuned <- run_draws(matched_retune_draws, retune_draw, data = lots_matched, design = "municipality", grid = matched_retune_grid)
+matched_refit <- rbind(matched_refit, cbind(design = "municipality", detail = "chosen in each draw", k_without = NA, k_with = NA,
+                                            refit_summary(retuned, matched_tuned$gain[matched_tuned$design == "municipality"])))
 matched_refit
 save_table(matched_refit, "matched_refit")
+table(unlist(strsplit(retuned$k_without, " ")))
+table(unlist(strsplit(retuned$k_with, " ")))
+save_table(retuned, "matched_retuned_draws")
 ```
 
 ## 11.5 Forward in time
@@ -3397,4 +3471,19 @@ save_table(house_totals, "house_totals")
 house_difference <- stock_difference(values_stock, stock_house$distance)
 house_difference
 save_table(house_difference, "house_difference")
+```
+
+## 12.4 A dated building cost inside the curve
+
+A building cost can be subtracted from EV_S before the curve is fitted, as in
+the original form in Section 5. With a flexible curve a constant cost makes no
+difference, so only its movement over time matters. The table compares costs of
+different size with no cost, and shows what happens to the independence of the
+standard house when the cost does not follow the value of the house.
+
+```{r House cost, eval=run_matched}
+
+house_cost <- cost_sensitivity(lots_matched, stock_house, splits_outer)
+house_cost
+save_table(house_cost, "house_cost")
 ```

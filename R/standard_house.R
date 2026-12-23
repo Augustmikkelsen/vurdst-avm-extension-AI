@@ -64,11 +64,14 @@ values_by_house <- function(lots, stock, rescaling, houses, centre = lots) {
   })
 }
 
-# Absolute change in per cent (log difference), leaving out non-positive values
-change_summary <- function(new, old) {
+# Absolute change in per cent, 100 (exp|log(new / old)| - 1), leaving out
+# properties with a non-positive value. `above_tolerance` counts the properties
+# whose value changes by more than `tolerance` per cent.
+change_summary <- function(new, old, tolerance = 1e-6) {
   ok <- new > 0 & old > 0
   change <- 100 * (exp(abs(log(new[ok] / old[ok]))) - 1)
   data.frame(median = median(change), p90 = quantile(change, 0.9, names = FALSE), p9999 = quantile(change, 0.9999, names = FALSE),
+             max = max(change), compared = sum(ok), above_tolerance = sum(change > tolerance),
              not_positive = 100 * mean(old <= 0))
 }
 
@@ -125,4 +128,39 @@ stock_difference <- function(values, distance) {
   data.frame(distance_km = levels(band), share_of_stock = 100 * as.numeric(table(band)) / length(band),
              median_difference = 100 * as.numeric(tapply(change, band, function(x) exp(median(x)) - 1)),
              over_50_per_cent = 100 * as.numeric(tapply(change > log(1.5), band, mean)))
+}
+
+# ------------------------------------------------------------------------------
+# A dated building cost inside the curve
+# ------------------------------------------------------------------------------
+
+# National smooth curve in EV_S minus a building cost. The cost is `share` of the
+# mean EV_S of the lots at T_ref and is deflated by `growth` a year to the sale
+# date. `factor` is the value of the standard house relative to the reference
+# house. The cost follows it unless `fixed_cost` is TRUE.
+cost_curve <- function(training, test, share, growth, mean_value, factor = 1, fixed_cost = FALSE) {
+  cost <- function(d) share * mean_value * (if (fixed_cost) 1 else factor) * (1 + growth)^(-(T_ref - d$t)) / 1e6
+  training$z <- factor * exp(training$x) / 1e6 - cost(training)
+  test <- clamp_areas(test, training)
+  test$z <- factor * exp(test$x) / 1e6 - cost(test)
+  predict_response(fit_gamma(paste("price ~ s(z, k = 10) +", lot_terms), training), test)
+}
+
+cost_sensitivity <- function(lots, stock, splits, shares = c(0.25, 0.5, 0.75), growth = 0.02, factor = 1.6) {
+  mean_value <- mean(exp(lots$x))
+  none <- cost_curve(lots, stock, 0, growth, mean_value)
+  held_out <- function(share, design) {
+    p <- do.call(rbind, lapply(Filter(function(s) s$info$design == design, splits), function(s) {
+      data.frame(row = s$test, prediction = cost_curve(lots[s$training, ], lots[s$test, ], share, growth, mean_value))
+    }))
+    mean(add_outcome(p, lots)$hit)
+  }
+  do.call(rbind, lapply(c(0, shares), function(share) {
+    base <- cost_curve(lots, stock, share, growth, mean_value)
+    against_none <- change_summary(base, none)
+    follows <- change_summary(cost_curve(lots, stock, share, growth, mean_value, factor), base)
+    fixed <- change_summary(cost_curve(lots, stock, share, growth, mean_value, factor, fixed_cost = TRUE), base)
+    data.frame(share = share, random = held_out(share, "random"), municipality = held_out(share, "municipality"),
+               median = against_none$median, p90 = against_none$p90, follows_max = follows$max, fixed_median = fixed$median, fixed_p90 = fixed$p90)
+  }))
 }

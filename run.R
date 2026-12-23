@@ -145,9 +145,9 @@ run_paper2_matched <- function() {
   if (!file.exists(file.path(dir_paper2, "saved_files_v2", "cache", "ev_lots.rds"))) run_chunks(rmd, "Load property model")
   need_rescaling <- !file.exists(file.path(dir_paper2, "saved_files_v2", "check_rescaling_by_house.csv"))
   if (need_rescaling) run_chunks(rmd, c("Load property model", "Prediction helpers", "Standardization", "Standardization checks"))
-  run_chunks(rmd, c("Prediction helpers", "Standardization", "Standardized values", "Matched setup", "Matched outer folds", "Matched buffers",
+  run_chunks(rmd, c("Prediction helpers", "Standardization", "Standardized values", "Matched setup", "Matched outer folds", "Matched buffers", "Matched random removal", "Matched information",
                     "Matched tuning", "Matched refitting", "Matched forward", "Matched residual",
-                    "House setup", "House changes", "House centring", "House expensive", "House stock"))
+                    "House setup", "House changes", "House centring", "House expensive", "House stock", "House cost"))
 }
 
 knit_notebook <- function(rmd, paper) {
