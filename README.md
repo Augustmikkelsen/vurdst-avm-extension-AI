@@ -76,6 +76,7 @@ Environment variables:
 - `PAPER2_RUN_TEMPORAL=TRUE`: adds temporal validation, which refits Paper I's GAM at each cut-off and is slow.
 - `PAPER2_RUN_BUFFER=TRUE`: adds buffer validation (test lots with no training lot sales within 1, 2 or 5 km), which is slow.
 - `Rscript run.R paper2-all` sets `PAPER2_RUN_MODELS`, `PAPER2_RUN_TEMPORAL` and `PAPER2_RUN_BUFFER` to `TRUE` and knits the notebook (`PAPER2_RUN_BUILDER_LOG` stays off).
+- Before a rerun that may change results, freeze the current ones with `Rscript paper2-land/freeze_run.R <label>`. It copies the tables and figures in `output/paper2/saved_files_v2/` to `output/paper2/frozen/<date>_<commit>_<label>/`, adds hard links to the cache files (no extra disk space) and writes `manifest.json` with the git commit, the SHA-256 of the data file and the property models, the package versions and a checksum of every table.
 - `Rscript run.R paper2-matched` sets `PAPER2_RUN_MATCHED` to `TRUE` and runs the chunks without knitting. `PAPER2_MATCHED_WORKERS` (default 4) is the
   number of parallel lot-model fits, and `PAPER2_MATCHED_PROPERTY_WORKERS` (default 2) the number of parallel refits of the property model in the forward
   test, which need about 6 GB of memory each. The target reads the standardized values cached by the Paper II notebook and the table `check_rescaling_by_house.csv` from Section 3.3, and needs Paper I's fitted models only if they are missing.

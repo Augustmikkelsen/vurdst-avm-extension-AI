@@ -173,6 +173,17 @@ predict_curve <- function(training, test, form) {
 # (columns added to the result) and, if EV_S is not the main one, `x`. Set
 # `spatial_grid` to NULL to run only the curves named in `curves`.
 run_split <- function(split, data, spatial_grid = matched_spatial_grid, curves = NULL) {
+  out <- run_split_cached(split, data, spatial_grid, curves)
+  # Cache files written before the obs_id column existed get it from the
+  # current data; newer ones are checked against it.
+  if (is.null(out$obs_id)) out$obs_id <- data$obs_id[out$row]
+  if (!identical(as.numeric(out$obs_id), as.numeric(data$obs_id[out$row]))) {
+    stop("Cached predictions for ", split$key, " do not match the current lot data (obs_id differs). Delete the stale matched_*.rds cache files.")
+  }
+  out
+}
+
+run_split_cached <- function(split, data, spatial_grid, curves) {
   cached(paste0("matched_", split$key), {
     if (!is.null(split$x)) data$x <- split$x
     training <- data[split$training, ]
@@ -187,6 +198,7 @@ run_split <- function(split, data, spatial_grid = matched_spatial_grid, curves =
       data.frame(row = test$row, model = f, k = NA, with_ev = TRUE, prediction = predict_curve(training, test, f))
     })))
     out$distance <- nearest_distance(training, test)[match(out$row, test$row)]
+    out$obs_id <- data$obs_id[out$row]  # checked against the data when outcomes are attached
     cbind(out, as.data.frame(split$info))
   })
 }
@@ -196,12 +208,21 @@ run_split <- function(split, data, spatial_grid = matched_spatial_grid, curves =
 run_splits <- function(splits, data, ..., workers = matched_workers) {
   if (.Platform$OS.type == "windows") workers <- 1
   out <- parallel::mclapply(splits, run_split, data = data, ..., mc.cores = workers, mc.preschedule = FALSE)
-  failed <- vapply(out, inherits, logical(1), "try-error")
-  if (any(failed)) stop("Failed splits: ", paste(vapply(splits[failed], `[[`, "", "key"), collapse = ", "), "\n", out[[which(failed)[1]]])
+  # A worker killed by the system (for example out of memory) returns NULL
+  failed <- vapply(out, function(o) is.null(o) || inherits(o, "try-error"), logical(1))
+  if (any(failed)) stop("Failed splits: ", paste(vapply(splits[failed], `[[`, "", "key"), collapse = ", "), "\n",
+                        if (is.null(out[[which(failed)[1]]])) "no result (worker killed?)" else out[[which(failed)[1]]])
   add_outcome(do.call(rbind, out), data)
 }
 
+# Outcomes are attached by row number. Predictions from run_split() carry the
+# obs_id of each row, which is checked against the current data here and when
+# a cache file is read, so that a reordered or filtered dataset cannot be scored
+# against old predictions. Cache files written before obs_id was stored cannot
+# be checked this way.
 add_outcome <- function(predictions, data) {
+  stopifnot(all(predictions$row >= 1 & predictions$row <= nrow(data)))
+  if ("obs_id" %in% names(predictions)) stopifnot(identical(as.numeric(predictions$obs_id), as.numeric(data$obs_id[predictions$row])))
   predictions$price <- data$price[predictions$row]
   predictions$municipality <- data$municipality[predictions$row]
   predictions$hit <- 100 * (abs(predictions$prediction / predictions$price - 1) <= 0.2)
