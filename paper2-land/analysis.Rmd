@@ -3244,6 +3244,23 @@ removal_contrast <- gain_contrast(predictions_buffer[predictions_buffer$radius >
 removal_contrast
 save_table(removal_contrast, "matched_removal_contrast")
 
+# The control at 5 km with other random draws of the lots removed
+splits_repeated_removal <- repeated_removal_splits(splits_buffer, lots_matched, radius = 5, seeds = 79:83)
+predictions_repeated_removal <- run_splits(splits_repeated_removal, lots_matched, spatial_grid = 400)
+repeated_removal <- gain_by(predictions_repeated_removal, c("seed", "radius", "k"))
+repeated_removal
+save_table(repeated_removal, "matched_repeated_removal")
+
+# Distance from the test lots to the nearest training lot in both cases
+remaining_distance <- rbind(cbind(removal = "nearby", predictions_buffer[c("radius", "row", "k", "with_ev", "distance")]),
+                            cbind(removal = "random", predictions_random_removal[c("radius", "row", "k", "with_ev", "distance")])) %>%
+                      filter(k == 0, with_ev) %>%
+                      group_by(removal, radius) %>%
+                      summarise(min = min(distance), p10 = quantile(distance, 0.1), median = median(distance), p90 = quantile(distance, 0.9), .groups = "drop")
+stopifnot(with(remaining_distance[remaining_distance$removal == "nearby", ], all(radius == 0 | min > radius)))
+remaining_distance
+save_table(remaining_distance, "matched_remaining_distance")
+
 training_counts <- do.call(rbind, lapply(splits_buffer, function(s) data.frame(radius = s$info$radius, training = length(s$training),
                                                                                municipalities = length(unique(lots_matched$municipality[s$training]))))) %>%
                    group_by(radius) %>%
@@ -3361,6 +3378,10 @@ retuned <- run_draws(matched_retune_draws, retune_draw, data = lots_matched, des
 matched_refit <- rbind(matched_refit, cbind(design = "municipality", detail = "chosen in each draw", k_without = NA, k_with = NA,
                                             refit_summary(retuned, matched_tuned$gain[matched_tuned$design == "municipality"])))
 matched_refit
+# The draws leave out the detailed spatial term. The estimate from the original
+# sample is the same with and without it, because it was never chosen.
+stopifnot(chosen_detail$k[chosen_detail$design == "municipality"] %in% matched_retune_grid,
+          nrow(retuned) == matched_retune_draws, !anyNA(retuned[c("without", "with")]))
 save_table(matched_refit, "matched_refit")
 table(unlist(strsplit(retuned$k_without, " ")))
 table(unlist(strsplit(retuned$k_with, " ")))
@@ -3426,6 +3447,28 @@ residual_table
 save_table(residual_table, "matched_residual")
 ```
 
+## 11.7 Ratio study
+
+PM10, COD and PRD for the main comparisons, with paired intervals for the
+change from house prices. All held-out lots count.
+
+```{r Matched ratio study, eval=run_matched}
+
+fixed_arms <- function(p, k) list(with = p[p$model == "matched" & p$with_ev & p$k == k, ], without = p[p$model == "matched" & !p$with_ev & p$k == k, ])
+tuned_arms <- function(design) {
+  p <- apply_detail(predictions_outer[predictions_outer$design == design, ], chosen_detail[chosen_detail$design == design, ])
+  list(with = p[p$with_ev, ], without = p[!p$with_ev, ])
+}
+ratio_cases <- list(random_400 = fixed_arms(predictions_outer[predictions_outer$design == "random", ], 400),
+                    development_tuned = tuned_arms("development"),
+                    municipality_0 = fixed_arms(predictions_outer[predictions_outer$design == "municipality", ], 0),
+                    municipality_tuned = tuned_arms("municipality"),
+                    forward_400 = fixed_arms(predictions_forward, 400))
+matched_ratio_study <- do.call(rbind, lapply(names(ratio_cases), function(n) cbind(case = n, ratio_study(ratio_cases[[n]]$with, ratio_cases[[n]]$without))))
+matched_ratio_study
+save_table(matched_ratio_study, "matched_ratio_study")
+```
+
 
 # 12. The choice of standard house and the housing stock
 
@@ -3438,8 +3481,14 @@ between regions. The curves here have no date or lot terms.
 
 source(here::here("R", "standard_house.R"), local = knitr::knit_global())
 
-# Written by the rescaling check in Section 3.3, which needs Paper 1's models
-rescaling <- read.csv(file.path(dir_out, "check_rescaling_by_house.csv"))
+# Factors for the geometric mean of the four property models. The check in
+# Section 3.3 predicts the first model directly, so its factors must agree.
+rescaling <- building_factors(dataset_properties, ev_stock, standard_houses)
+rescaling
+save_table(rescaling, "house_factors")
+rescaling_first <- read.csv(file.path(dir_out, "check_rescaling_by_house.csv"))
+stopifnot(all.equal(rescaling$Model1, rescaling_first$ratio_mean[match(paste(rescaling$house, rescaling$municipality_type),
+                                                                       paste(rescaling_first$house, rescaling_first$municipality_type))], tolerance = 1e-8))
 stock_house <- stock_data(dataset_properties, ev_stock, spec_stock, lots_matched)
 houses <- names(standard_houses)
 ```
@@ -3500,17 +3549,23 @@ save_table(curve_accuracy_by_type, "house_curves_by_type")
 ## 12.3 The housing stock with and without house prices
 
 True land values are not observed for houses. The tables show how much the
-choice of method matters, not which method is right.
+choice of method matters, not which method is right. As in Section 11, the two
+arms differ only in EV_S.
 
 ```{r House stock, eval=run_matched}
 
-values_stock <- stock_land_values(lots_matched, stock_house)
-house_totals <- data.frame(method = names(values_stock), billion = colSums(values_stock) / 1e9,
-                           share_of_property_value = 100 * colSums(values_stock) / sum(stock_house$value))
+stock_detail <- c(100, 400)
+values_stock <- setNames(lapply(stock_detail, function(k) stock_matched_values(lots_matched, stock_house, k)), stock_detail)
+house_totals <- do.call(rbind, lapply(stock_detail, function(k) {
+  v <- values_stock[[as.character(k)]]
+  data.frame(k = k, method = names(v), billion = colSums(v) / 1e9, share_of_property_value = 100 * colSums(v) / sum(stock_house$value))
+}))
 house_totals
 save_table(house_totals, "house_totals")
 
-house_difference <- stock_difference(values_stock, stock_house$distance)
+house_difference <- do.call(rbind, lapply(stock_detail, function(k) {
+  cbind(k = k, stock_difference(values_stock[[as.character(k)]], stock_house$distance))
+}))
 house_difference
 save_table(house_difference, "house_difference")
 ```

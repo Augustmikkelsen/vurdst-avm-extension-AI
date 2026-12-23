@@ -146,7 +146,7 @@ run_paper2_matched <- function() {
   need_rescaling <- !file.exists(file.path(dir_paper2, "saved_files_v2", "check_rescaling_by_house.csv"))
   if (need_rescaling) run_chunks(rmd, c("Load property model", "Prediction helpers", "Standardization", "Standardization checks"))
   run_chunks(rmd, c("Prediction helpers", "Standardization", "Standardized values", "Matched setup", "Matched outer folds", "Matched buffers", "Matched random removal", "Matched information",
-                    "Matched tuning", "Matched refitting", "Matched forward", "Matched residual",
+                    "Matched tuning", "Matched refitting", "Matched forward", "Matched residual", "Matched ratio study",
                     "House setup", "House changes", "House centring", "House expensive", "House stock", "House cost"))
 }
 

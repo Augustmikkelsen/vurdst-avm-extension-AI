@@ -495,3 +495,49 @@ residual_sensitivity <- function(data, building_values = seq(0.5e6, 2e6, 0.25e6)
     cbind(building_value = b, accuracy(add_outcome(p, data)))
   }))
 }
+
+# ------------------------------------------------------------------------------
+# Ratio study
+# ------------------------------------------------------------------------------
+
+# Standard measures of the ratio of prediction to price. All predictions count:
+# the models compared here are positive by construction.
+ratio_measures <- function(prediction, price) {
+  stopifnot(all(is.finite(prediction)), all(prediction > 0), all(price > 0))
+  r <- prediction / price
+  c(pm10 = 100 * mean(abs(r - 1) <= 0.1), pm20 = 100 * mean(abs(r - 1) <= 0.2), median_ratio = median(r),
+    cod = 100 * mean(abs(r - median(r))) / median(r), prd = mean(r) / (sum(prediction) / sum(price)))
+}
+
+# Measures with (`a`) and without (`b`) EV_S for the same lots, with a paired
+# interval for the change. Municipalities are resampled and the fitted models
+# are held fixed.
+ratio_study <- function(a, b, draws = 999, seed = 6) {
+  pair <- merge(a[c("row", "fold", "municipality", "price", "prediction")], b[c("row", "fold", "prediction")], by = c("row", "fold"), suffixes = c("_a", "_b"))
+  stopifnot(nrow(pair) == nrow(a), nrow(pair) == nrow(b), !anyDuplicated(pair[c("row", "fold")]))
+  with <- ratio_measures(pair$prediction_a, pair$price); without <- ratio_measures(pair$prediction_b, pair$price)
+  groups <- split(seq_len(nrow(pair)), factor(pair$municipality, unique(pair$municipality)))
+  set.seed(seed)
+  change <- replicate(draws, {
+    i <- unlist(groups[sample(length(groups), replace = TRUE)])
+    ratio_measures(pair$prediction_a[i], pair$price[i]) - ratio_measures(pair$prediction_b[i], pair$price[i])
+  })
+  data.frame(measure = names(with), n = nrow(pair), without = without, with = with, change = with - without,
+             lower = apply(change, 1, quantile, 0.025), upper = apply(change, 1, quantile, 0.975), row.names = NULL)
+}
+
+# ------------------------------------------------------------------------------
+# Repeated random removal
+# ------------------------------------------------------------------------------
+
+# The random removal control at one distance with other random draws
+repeated_removal_splits <- function(splits, data, radius, seeds) {
+  splits <- Filter(function(s) s$info$radius == radius, splits)
+  unlist(lapply(seeds, function(seed) {
+    lapply(random_removal_splits(splits, data, seed = seed), function(s) {
+      s$key <- sprintf("%s_seed%d", s$key, seed)
+      s$info$seed <- seed
+      s
+    })
+  }), recursive = FALSE)
+}
