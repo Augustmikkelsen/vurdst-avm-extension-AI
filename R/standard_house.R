@@ -25,6 +25,42 @@ stock_data <- function(stock, ev, spec, lots) {
   clamp_areas(out, lots)
 }
 
+# Factor by which EV_S changes with the standard house, by municipality type, for
+# each of the four property models and for their geometric mean, which is the
+# EV_S used here. The log of EV (actual building) over EV_S (reference house) is a
+# sum of building terms, so the saved values for the stock determine each term
+# without the fitted models. `max_residual` shows that the sum is exact.
+building_factors <- function(stock, ev, houses, tolerance = 1e-6) {
+  variables <- names(houses$reference)
+  n_models <- sum(grepl("^ev__Model[0-9]+$", names(ev)))
+  stopifnot(identical(stock$obs_id, ev$obs_id), n_models > 0)
+  y <- vapply(seq_len(n_models), function(i) {
+    log(ev[[paste0("ev__Model", i)]] / ev[[paste0("ev_s__reference_actual_T__Model", i)]])
+  }, numeric(nrow(ev)))
+  do.call(rbind, lapply(municipality_type_levels, function(type) {
+    rows <- which(as.character(stock$municipality_type) == type)
+    x <- do.call(cbind, lapply(variables, function(v) {
+      value <- as.character(stock[[v]][rows]); reference <- as.character(houses$reference[[v]])
+      level <- setdiff(unique(value), reference)
+      column <- match(value, level); set <- !is.na(column)
+      Matrix::sparseMatrix(i = which(set), j = column[set], x = 1, dims = c(length(rows), length(level)),
+                           dimnames = list(NULL, if (length(level) > 0) paste(v, level)))
+    }))
+    # The small ridge only settles terms that the stock cannot tell apart
+    b <- as.matrix(Matrix::solve(Matrix::crossprod(x) + Matrix::Diagonal(ncol(x), 1e-9), Matrix::crossprod(x, y[rows, ])))
+    residual <- max(abs(y[rows, ] - as.matrix(x %*% b)))
+    stopifnot(residual < tolerance)
+    do.call(rbind, lapply(setdiff(names(houses), "reference"), function(h) {
+      differs <- variables[vapply(variables, function(v) !identical(as.character(houses[[h]][[v]]), as.character(houses$reference[[v]])), logical(1))]
+      terms <- paste(differs, vapply(houses[[h]][differs], as.character, ""))
+      stopifnot(terms %in% colnames(x))
+      shift <- colSums(b[match(terms, colnames(x)), , drop = FALSE])
+      data.frame(house = h, municipality_type = type, ratio_mean = exp(mean(shift)),
+                 t(setNames(exp(shift), paste0("Model", seq_along(shift)))), max_residual = residual)
+    }))
+  }))
+}
+
 # Log factor by municipality type for one house (zero for the reference house)
 house_shift <- function(rescaling, h) {
   if (h == "reference") return(setNames(numeric(length(municipality_type_levels)), municipality_type_levels))
@@ -108,17 +144,15 @@ exceeds_property <- function(values, stock) {
   }))
 }
 
-# Land values of the stock with house prices (regional curves and a coarse
-# spatial term) and without (the detailed model of lot prices)
-stock_land_values <- function(lots, stock) {
-  cached("house_stock_values", {
-    d <- change_house(lots, house_shift(NULL, "reference"), lots); n <- change_house(stock, house_shift(NULL, "reference"), lots)
-    value <- function(terms) {
-      as.numeric(predict(fit_gamma(paste("price ~", paste(c(terms, lot_terms), collapse = " + ")), d), n, type = "response",
-                         discrete = TRUE, block.size = 50000))
+# Land values of the stock from the matched model of Section 11 with and without
+# EV_S, at the same spatial detail in both arms, fitted to all lots
+stock_matched_values <- function(lots, stock, k) {
+  cached(sprintf("house_stock_matched_k%d", k), {
+    value <- function(with_ev) {
+      model <- fit_gamma(matched_formula(lots, k, with_ev), lots)
+      as.numeric(predict(model, stock, type = "response", discrete = TRUE, block.size = 50000))
     }
-    data.frame(with = value(c("m", "s(x_centred, by = m, k = 10)", "s(east, north, k = 50)")),
-               without = value(c("s(east, north, k = 400)", amenity_terms(d))))
+    data.frame(with = value(TRUE), without = value(FALSE))
   })
 }
 
@@ -135,8 +169,8 @@ stock_difference <- function(values, distance) {
 # ------------------------------------------------------------------------------
 
 # Curve in EV_S minus a building cost: one national smooth curve, or a
-# log-linear curve with regional levels. The cost is `share` of the mean EV_S of
-# the lots at T_ref and is deflated by `growth` a year to the sale date. `factor`
+# log-linear curve with regional levels. The cost at T_ref is `share` of
+# the mean EV_S of the lots at their sale dates and is deflated by `growth` a year to the sale date. `factor`
 # is the value of the standard house relative to the reference house. The cost
 # follows it unless `fixed_cost` is TRUE. The log-linear curve is not defined
 # where the cost exceeds EV_S: such lots are not used for estimation, and such
