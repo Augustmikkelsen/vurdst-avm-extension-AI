@@ -37,13 +37,26 @@ The notebook is organized as follows:
 8. Experiment B: inside the GVK
 9. Experiment C: validation and sensitivity
 10. Experiment D: the valuation stock
+10b. Split-sample IV curve and equity on the stock
 11. Matched experiment: what house prices add
 12. The choice of standard house and the housing stock
+13. Overlap with other sales of the same property
 
-Sections 1 to 4 run by default. Sections 5 to 10 fit land models and are only
+Sections 1 to 4 run by default. Sections 5 to 10b fit land models and are only
 evaluated when `run_models = TRUE`. Sections 11 and 12 are evaluated
-when `run_matched = TRUE`. They hold the main results of the journal paper and can be
-run without Sections 4 to 10 (`Rscript run.R paper2-matched`).
+when `run_matched = TRUE`, and Section 13 when `run_overlap = TRUE`. Sections
+11 to 13 hold the main results of the journal paper and can be run without
+Sections 4 to 10b (`Rscript run.R paper2-matched`, then `paper2-overlap`).
+
+**Sections 5 to 10b are exploratory and superseded by Sections 11 to 13.** No
+number in the paper comes from them. They were written before the matched
+design and have known weaknesses: the metrics there drop nonpositive
+predictions before PM20, the spatial detail of A1 and A8 and the hybrid's
+distance scale are chosen on the same folds that are scored (for the temporal
+scheme partly on later years), the learning curve reselects A1's detail on its
+evaluation folds, and the split-sample IV check uses property models that share
+two thirds of their training sales. They are kept as a record of the
+exploration.
 
 
 ```{r paths, include=FALSE}
@@ -183,7 +196,7 @@ matched_property_workers <- as.integer(Sys.getenv("PAPER2_MATCHED_PROPERTY_WORKE
 # Switches
 # All default to FALSE; run.R sets them through environment variables
 # (`Rscript run.R paper2-all` sets all of them except the builder log variant).
-run_models      <- as.logical(Sys.getenv("PAPER2_RUN_MODELS", "FALSE"))    # fit land models (Sections 5-10)
+run_models      <- as.logical(Sys.getenv("PAPER2_RUN_MODELS", "FALSE"))    # fit land models (Sections 5-10b, exploratory)
 run_temporal_cv <- as.logical(Sys.getenv("PAPER2_RUN_TEMPORAL", "FALSE"))  # refit the property model at each temporal cut-off (slow)
 run_buffer_cv   <- as.logical(Sys.getenv("PAPER2_RUN_BUFFER", "FALSE"))    # buffer validation (slow: refits the spatial lot models per round and radius)
 run_matched     <- as.logical(Sys.getenv("PAPER2_RUN_MATCHED", "FALSE"))  # matched experiment with and without house prices (Section 11, a few hours)
@@ -1089,7 +1102,10 @@ if (file.exists(file_lot_sales_prefilter)) {
 ```
 
 
-# 5. Land valuation methods
+# 5. Land valuation methods (exploratory)
+
+This section and Sections 6 to 10b are exploratory and superseded by the
+matched experiment in Sections 11 to 13 (see the note at the top).
 
 Every method is a list with a name, a flag for whether it needs property
 sales, a `fit()` function and a `predict()` function. `fit()` receives the
@@ -1598,7 +1614,7 @@ make_builder_log_method <- function(include_lots, k_spatial_land = k_builder_spa
 ```
 
 
-# 6. Validation schemes
+# 6. Validation schemes (exploratory)
 
 A validation scheme splits the lot sales into training and test sets and
 names the property model to use for each split. Property sales are never held
@@ -1880,7 +1896,7 @@ run_cv <- function(method, splits, scheme_name, spec = spec_main, keep_fits = FA
 ```
 
 
-# 7. Experiment A: comparison of methods
+# 7. Experiment A: comparison of methods (exploratory)
 
 The core comparison is the vacant-land model (A1), the builder's model
 (A5, A6), the Simplified GVK in the Original form (A7) and the Generalized GVK
@@ -2009,7 +2025,7 @@ if (run_builder_log) {
 ```
 
 
-# 8. Experiment B: inside the GVK
+# 8. Experiment B: inside the GVK (exploratory)
 
 Each variant changes one element of a base specification, the segmented
 log-scale curve with the main EV_S specification. The ladder (steps 1 to 5)
@@ -2224,7 +2240,7 @@ plot_same_house
 ```
 
 
-# 9. Experiment C: validation and sensitivity
+# 9. Experiment C: validation and sensitivity (exploratory)
 
 ```{r Experiment C validation, eval=run_models}
 
@@ -2820,7 +2836,7 @@ plot_step4_sigma
 ```
 
 
-# 10. Experiment D: the valuation stock
+# 10. Experiment D: the valuation stock (exploratory)
 
 Land values for all valuation properties, from each core method and each of
 the four fold fits. The outputs are the land value and land value per m², the
@@ -2961,7 +2977,7 @@ plot_stock_maps
 ```
 
 
-# 11. Split-sample IV curve and equity on the stock
+# 10b. Split-sample IV curve and equity on the stock (exploratory)
 
 EV_S is itself an estimate. If its estimation error is independent of the
 lot price, the slope of the curve of log land value on log EV_S is attenuated

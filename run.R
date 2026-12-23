@@ -40,7 +40,7 @@
 #                       parallel (default 1). Each worker can need as much memory
 #                       as the main R process.
 #   AVM_FORMAT          "html" (default) or "pdf" (needs LaTeX).
-#   PAPER2_RUN_MODELS   "TRUE" to fit the Paper 2 land models (Sections 5-10).
+#   PAPER2_RUN_MODELS   "TRUE" to fit the exploratory Paper 2 land models (Sections 5-10b).
 #   PAPER2_RUN_MATCHED  "TRUE" to include the matched experiment (Section 11) when
 #                       knitting Paper 2.
 #   PAPER2_RUN_OVERLAP  "TRUE" to include the overlap checks (Section 13) when
