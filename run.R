@@ -43,7 +43,7 @@
 #   PAPER2_OUTPUT       Output folder of Paper 2 below output/paper2 (default
 #                       saved_files_v2), for example saved_files_v3 for a rerun
 #                       from an empty cache. The cache is in its cache/ folder.
-#   PAPER2_RUN_MODELS   "TRUE" to fit the Paper 2 land models (Sections 5-10).
+#   PAPER2_RUN_MODELS   "TRUE" to fit the exploratory Paper 2 land models (Sections 5-10b).
 #   PAPER2_RUN_MATCHED  "TRUE" to include the matched experiment (Section 11) when
 #                       knitting Paper 2.
 #   PAPER2_RUN_OVERLAP  "TRUE" to include the overlap checks (Section 13) when
