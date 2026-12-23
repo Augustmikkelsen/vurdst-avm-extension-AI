@@ -63,6 +63,7 @@ LANG=C.UTF-8 LC_ALL=C.UTF-8 Rscript run.R paper1-models paper2 2>&1 | tee output
 | `paper2` | Knits the Paper II notebook. By default only setup and data diagnostics run. | `output/paper2/` |
 | `paper2-all` | Knits the Paper II notebook with all land models and with temporal and buffer validation. Slow; cached results are reused. | `output/paper2/` |
 | `paper2-matched` | Runs only Sections 11 and 12 of the Paper II notebook: lot models with and without the standardized value, compared on held-out lot sales, and the effect of the choice of standard house on the land values of the housing stock. Several hours; every fit is cached, so an interrupted run resumes. | `output/paper2/saved_files_v2/matched_*.csv` and `house_*.csv` |
+| `paper2-overlap` | Runs Section 13 after the chunks of Section 11.1: the gains from house prices split by repeated lot sales and by later house sales on the same property, random folds by property, and the fast property model with and without the house sales on lot-sale properties. Two fast property fits (about 15 minutes each) and about 160 lot-model fits. | `output/paper2/saved_files_v2/overlap_*.csv` |
 
 Environment variables:
 

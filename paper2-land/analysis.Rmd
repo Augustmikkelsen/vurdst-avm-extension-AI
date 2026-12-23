@@ -187,6 +187,7 @@ run_models      <- as.logical(Sys.getenv("PAPER2_RUN_MODELS", "FALSE"))    # fit
 run_temporal_cv <- as.logical(Sys.getenv("PAPER2_RUN_TEMPORAL", "FALSE"))  # refit the property model at each temporal cut-off (slow)
 run_buffer_cv   <- as.logical(Sys.getenv("PAPER2_RUN_BUFFER", "FALSE"))    # buffer validation (slow: refits the spatial lot models per round and radius)
 run_matched     <- as.logical(Sys.getenv("PAPER2_RUN_MATCHED", "FALSE"))  # matched experiment with and without house prices (Section 11, a few hours)
+run_overlap     <- as.logical(Sys.getenv("PAPER2_RUN_OVERLAP", "FALSE"))  # overlap with other sales of the same property (Section 13, after Section 11)
 use_cache       <- TRUE   # reuse cached results in saved_files_v2/cache
 
 # Optional input files. They are used only if they exist.
@@ -3529,4 +3530,86 @@ house_cost <- rbind(cost_sensitivity(lots_matched, stock_house, splits_outer),
                     cost_sensitivity(lots_matched, stock_house, splits_outer, shares = c(0.25, 0.5), curve = "loglinear_levels"))
 house_cost
 save_table(house_cost, "house_cost")
+```
+
+
+# 13. Overlap with other sales of the same property
+
+Some lot sales are on properties that were sold as lots more than once, and
+some on properties where a house was sold later. Random folds can put a resale
+of the same parcel in the training data, and the property model behind EV_S is
+fitted on all house sales, including those later house sales. The first table
+counts the cases. Section 13.1 splits the gains of Section 11.1 by them, 13.2
+repeats the random design with all sales of a property in the same fold, and
+13.3 fits the fast property model of Section 11.5 with and without the house
+sales on lot-sale properties. The fast model is used for both versions, so only the
+house sales differ. These checks run with `PAPER2_RUN_OVERLAP=TRUE` (or
+`Rscript run.R paper2-overlap`) after the matched experiment.
+
+```{r Overlap setup, eval=run_overlap}
+
+source(here::here("R", "overlap_checks.R"), local = knitr::knit_global())
+
+links <- lot_links(dataset_lot_sales_cv, dataset_property_sales_cv)
+stopifnot(identical(links$obs_id, lots_matched$obs_id))
+lots_matched$id <- links$id
+overlap_count_table <- overlap_counts(links)
+overlap_count_table
+save_table(overlap_count_table, "overlap_counts")
+```
+
+## 13.1 Gains by overlap, on the predictions of Section 11.1
+
+```{r Overlap strata, eval=run_overlap}
+
+strata_house <- data.frame(row = lots_matched$row, later_house = links$house_after)
+overlap_house <- gain_by_stratum(predictions_outer, strata_house, "later_house")
+overlap_twin <- gain_by_stratum(predictions_outer, twin_in_training(splits_outer, lots_matched), "twin_in_training")
+overlap_strata <- rbind(cbind(overlap = "later house sale", overlap_house),
+                        cbind(overlap = "lot resale in training", overlap_twin))
+overlap_strata %>% select(overlap, design, k, stratum, n, without, with, gain, lower, upper)
+save_table(overlap_strata, "overlap_strata")
+```
+
+## 13.2 Random folds by property
+
+```{r Overlap parcel folds, eval=run_overlap}
+
+splits_parcel <- parcel_splits(lots_matched)
+predictions_parcel <- run_splits(splits_parcel, lots_matched)
+overlap_parcel <- rbind(gain_by(predictions_outer[predictions_outer$design == "random", ], c("design", "k")),
+                        gain_by(predictions_parcel, c("design", "k")))
+overlap_parcel %>% select(design, k, n, without, with, gain, lower, upper)
+save_table(overlap_parcel, "overlap_parcel")
+```
+
+## 13.3 Property model without house sales on lot-sale properties
+
+Both property models are the fast model of Section 11.5, fitted on all house
+sales. The second leaves out every house sale on a property that also has a
+lot sale. The gains are for the development and municipality designs at three
+levels of spatial detail.
+
+```{r Overlap house exclusion, eval=run_overlap}
+
+houses_excluded <- dataset_property_sales_cv %>% filter(!id %in% links$id)
+c(house_sales = nrow(dataset_property_sales_cv), left_out = nrow(dataset_property_sales_cv) - nrow(houses_excluded))
+x_all <- fast_property_x("overlap_all", dataset_property_sales_cv, dataset_lot_sales_cv, reference_values)
+x_excluded <- fast_property_x("overlap_excluded", houses_excluded, dataset_lot_sales_cv, reference_values)
+stopifnot(x_all$converged, x_excluded$converged, length(x_all$x) == nrow(lots_matched), all(is.finite(x_all$x)), all(is.finite(x_excluded$x)))
+
+splits_held_out <- Filter(function(s) s$info$design %in% c("development", "municipality"), splits_outer)
+predictions_exclusion <- rbind(
+  run_splits(with_x(splits_held_out, x_all$x, "fast_all"), lots_matched, spatial_grid = c(0, 100, 400)),
+  run_splits(with_x(splits_held_out, x_excluded$x, "fast_excluded"), lots_matched, spatial_grid = c(0, 100, 400))
+)
+overlap_exclusion <- rbind(
+  cbind(stratum = "all lots", gain_by(predictions_exclusion, c("property_model", "design", "k"))),
+  cbind(stratum = "lots with a later house sale",
+        gain_by(predictions_exclusion[links$house_after[predictions_exclusion$row], ], c("property_model", "design", "k"))),
+  cbind(stratum = "other lots",
+        gain_by(predictions_exclusion[!links$house_after[predictions_exclusion$row], ], c("property_model", "design", "k")))
+)
+overlap_exclusion %>% select(stratum, property_model, design, k, n, without, with, gain, lower, upper)
+save_table(overlap_exclusion, "overlap_exclusion")
 ```

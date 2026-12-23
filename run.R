@@ -8,6 +8,7 @@
 #   Rscript run.R paper2                # knit Paper 2 (needs the Paper 1 models)
 #   Rscript run.R paper2-all            # knit Paper 2 with all land models and checks
 #   Rscript run.R paper2-matched        # Paper 2's matched experiment and standard house (Sections 11 and 12)
+#   Rscript run.R paper2-overlap        # overlap checks on top of the matched experiment (Section 13)
 #   Rscript run.R paper1                # knit the full Paper 1 notebook (slow)
 #   Rscript run.R paper1-models paper2 --force   # refit even if models exist
 #
@@ -29,6 +30,8 @@
 #   paper2-matched Runs only Sections 11 and 12 of paper2-land/analysis.Rmd and the setup it
 #                  needs, without knitting. Uses the cached standardized values
 #                  (ev_lots.rds) if they exist, and otherwise Paper 1's models.
+#   paper2-overlap Runs Section 13 (repeated lot sales and later house sales on the
+#                  same property) after the chunks of Section 11.1 it builds on.
 #
 # Environment variables
 #   AVM_WORKERS         Number of folds fitted in parallel (default 4). Each fold
@@ -39,6 +42,8 @@
 #   AVM_FORMAT          "html" (default) or "pdf" (needs LaTeX).
 #   PAPER2_RUN_MODELS   "TRUE" to fit the Paper 2 land models (Sections 5-10).
 #   PAPER2_RUN_MATCHED  "TRUE" to include the matched experiment (Section 11) when
+#                       knitting Paper 2.
+#   PAPER2_RUN_OVERLAP  "TRUE" to include the overlap checks (Section 13) when
 #                       knitting Paper 2.
 #   PAPER2_MATCHED_WORKERS, PAPER2_MATCHED_PROPERTY_WORKERS  Parallel processes for
 #                       the lot models (default 4) and for the refits of the
@@ -57,7 +62,7 @@ force <- "--force" %in% args
 targets <- setdiff(args, "--force")
 if (length(targets) == 0) targets <- c("paper1-models", "paper2")
 
-valid <- c("paper1-models", "paper1", "paper2", "paper2-all", "paper2-matched")
+valid <- c("paper1-models", "paper1", "paper2", "paper2-all", "paper2-matched", "paper2-overlap")
 if (!all(targets %in% valid)) stop("Unknown target(s): ", paste(setdiff(targets, valid), collapse = ", "),
                                    ". Valid targets: ", paste(valid, collapse = ", "))
 
@@ -150,6 +155,21 @@ run_paper2_matched <- function() {
                     "House setup", "House changes", "House centring", "House expensive", "House stock", "House cost"))
 }
 
+# Section 13: overlap checks on top of the matched experiment. The matched
+# chunks are rerun first; with a warm cache they only read their results.
+run_paper2_overlap <- function() {
+  Sys.setenv(PAPER2_RUN_MATCHED = "TRUE", PAPER2_RUN_OVERLAP = "TRUE")
+  dir_paper2 <- file.path(root, "output", "paper2")
+  dir.create(dir_paper2, recursive = TRUE, showWarnings = FALSE)
+  old_wd <- setwd(dir_paper2)
+  on.exit(setwd(old_wd), add = TRUE)
+  rmd <- file.path(root, "paper2-land", "analysis.Rmd")
+  run_chunks(rmd, c("paths", "setup", "Load and preprocess", "Cross-validation folds"))
+  if (!file.exists(file.path(dir_paper2, "saved_files_v2", "cache", "ev_lots.rds"))) run_chunks(rmd, "Load property model")
+  run_chunks(rmd, c("Prediction helpers", "Standardization", "Standardized values", "Matched setup", "Matched outer folds",
+                    "Overlap setup", "Overlap strata", "Overlap parcel folds", "Overlap house exclusion"))
+}
+
 knit_notebook <- function(rmd, paper) {
   out_dir <- file.path(root, "output", paper)
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
@@ -169,6 +189,7 @@ for (target in targets) {
          "paper1-models" = fit_paper1_models(),
          "paper1" = knit_notebook("paper1-gam/analysis.Rmd", "paper1"),
          "paper2-matched" = run_paper2_matched(),
+         "paper2-overlap" = run_paper2_overlap(),
          "paper2" = ,
          "paper2-all" = {
            if (!file.exists(file.path(root, "output", "paper1", "saved_files", "models_gam2.rds"))) {
