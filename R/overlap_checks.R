@@ -83,3 +83,32 @@ with_x <- function(splits, x, label) {
     s
   })
 }
+
+# The distance experiment of Section 11.2 with EV_S from another property
+# model: some of the distances, and the random control at the largest of them
+buffer_check_splits <- function(data, x, label, radii = c(0, 1, 5)) {
+  near <- Filter(function(s) s$info$radius %in% radii, buffer_splits(data))
+  random <- Filter(function(s) s$info$radius == max(radii), random_removal_splits(near, data))
+  with_x(c(near, random), x, label)
+}
+
+# Gains by distance, and how much larger the gain at the largest distance is
+# than when as many lots are removed at random
+buffer_check_tables <- function(predictions) {
+  by_label <- split(predictions, predictions$property_model)
+  list(gains = gain_by(predictions, c("property_model", "design", "radius", "k")),
+       contrast = do.call(rbind, lapply(names(by_label), function(label) {
+         p <- by_label[[label]]
+         random <- p[p$design == "random_removal", ]
+         near <- p[p$design == "buffer" & p$radius %in% random$radius, ]
+         cbind(property_model = label, gain_contrast(near, random))
+       })))
+}
+
+# Lot data without the view variables. A constant variable gets no smooth term
+# in `amenity_terms()`, so the lot models leave them out.
+without_views <- function(data) {
+  data[view_variables] <- 0
+  stopifnot(!grepl(paste(view_variables, collapse = "|"), amenity_terms(data)))
+  data
+}
