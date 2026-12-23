@@ -350,14 +350,25 @@ forward_splits <- function(data, cutoffs, ev_forward) {
 # Property model on earlier sales
 # ------------------------------------------------------------------------------
 
+# A formula without the smooth terms of the variables in `drop`
+drop_smooths <- function(formula, drop) {
+  if (length(drop) == 0) return(formula)
+  labels <- attr(terms(formula, keep.order = TRUE), "term.labels")
+  dropped <- grepl(paste0("^s\\((", paste(drop, collapse = "|"), "),"), labels)
+  stopifnot(sum(dropped) == length(drop))
+  out <- reformulate(labels[!dropped], response = formula[[2]])
+  environment(out) <- environment(formula)
+  out
+}
+
 # Paper 1's formula, fitted with discretized covariates so that it runs on an
 # ordinary machine: coordinates are rounded to `grid_m` metres and the other
 # covariates are binned by mgcv. Section 11.5 of the notebook compares the result
 # with the exact fits for the same training data. mgcv's default tolerance
 # (1e-7) is never reached for some years, because the last iterations alternate
 # between two solutions whose deviance differs by less than 0.01 per cent.
-fast_property_x <- function(key, training, lots, ref, time_cap = Inf, grid_m = 500, threads = 1) {
-  formula <- make_gam2_formula(k_spatial, k_other, ref)
+fast_property_x <- function(key, training, lots, ref, time_cap = Inf, grid_m = 500, threads = 1, drop = NULL) {
+  formula <- drop_smooths(make_gam2_formula(k_spatial, k_other, ref), drop)
   fingerprint <- input_fingerprint(training, lots, paste(deparse(formula), collapse = " "), time_cap, grid_m, spec_main,
                                    standard_houses, reference_values, T_ref,
                                    code = c("standard_property_value", "standardize", "predict_model"))

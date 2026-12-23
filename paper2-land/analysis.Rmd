@@ -3711,3 +3711,66 @@ overlap_exclusion <- rbind(
 overlap_exclusion %>% select(stratum, property_model, design, k, n, without, with, gain, lower, upper)
 save_table(overlap_exclusion, "overlap_exclusion")
 ```
+
+## 13.4 Distance, without house sales on lot-sale properties
+
+The distance experiment of Section 11.2 with the two property models of
+Section 13.3: nothing removed, all lot sales within 1 and 5 km removed, and as
+many lots as within 5 km removed at random. The model without EV_S is the same
+in both versions.
+
+```{r Overlap buffers, eval=run_overlap}
+
+predictions_overlap_buffer <- rbind(
+  run_splits(buffer_check_splits(lots_matched, x_all$x, "fast_all"), lots_matched, spatial_grid = c(0, 100, 400)),
+  run_splits(buffer_check_splits(lots_matched, x_excluded$x, "fast_excluded"), lots_matched, spatial_grid = c(0, 100, 400))
+)
+overlap_buffers <- buffer_check_tables(predictions_overlap_buffer)
+overlap_buffers$gains %>% select(property_model, design, radius, k, n, without, with, gain, lower, upper)
+overlap_buffers$contrast
+save_table(overlap_buffers$gains, "overlap_buffers")
+save_table(overlap_buffers$contrast, "overlap_buffers_contrast")
+```
+
+## 13.5 Without the view variables in both stages
+
+For house sales, the lengths of the view of the sea and of lakes were updated
+from a later delivery. Because of an error in a join, this did not happen for
+lot sales (`data-raw/01_extract.R`). The same view could thus be measured
+differently in the two samples and reach the lot models through EV_S. Here both
+view variables are left out of the property model and of the lot models. The
+comparison is with the fast property model with views (Sections 13.3 and 13.4).
+
+```{r Overlap views, eval=run_overlap}
+
+view_shares <- bind_rows(`House sales` = dataset_property_sales_cv, `Lot sales` = dataset_lot_sales_cv, `Housing stock` = dataset_properties, .id = "sample") %>%
+               group_by(sample) %>%
+               summarise(across(all_of(view_variables), ~ 100 * mean(.x > 0), .names = "{.col}_share"),
+                         across(all_of(view_variables), ~ median(.x[.x > 0]), .names = "{.col}_median"), .groups = "drop")
+view_shares
+save_table(view_shares, "overlap_view_shares")
+
+x_no_views <- fast_property_x("overlap_no_views", dataset_property_sales_cv, dataset_lot_sales_cv, reference_values, drop = view_variables)
+stopifnot(x_no_views$converged, length(x_no_views$x) == nrow(lots_matched), all(is.finite(x_no_views$x)))
+has_view <- rowSums(lots_matched[view_variables] > 0) > 0
+view_change <- do.call(rbind, lapply(list(`All lots` = rep(TRUE, length(has_view)), `Lots with a view` = has_view, `Lots without a view` = !has_view), function(i) {
+  change <- (x_no_views$x - x_all$x)[i]
+  data.frame(n = sum(i), mean_log_change = mean(change), sd_log_change = sd(change))
+})) %>% rownames_to_column("lots")
+view_change
+save_table(view_change, "overlap_view_change")
+
+lots_no_views <- without_views(lots_matched)
+predictions_no_views <- run_splits(with_x(splits_held_out, x_no_views$x, "fast_no_views"), lots_no_views, spatial_grid = c(0, 100, 400))
+overlap_views <- gain_by(rbind(predictions_exclusion[predictions_exclusion$property_model == "fast_all", ], predictions_no_views),
+                         c("property_model", "design", "k"))
+overlap_views %>% select(property_model, design, k, n, without, with, gain, lower, upper)
+save_table(overlap_views, "overlap_views")
+
+predictions_no_views_buffer <- run_splits(buffer_check_splits(lots_no_views, x_no_views$x, "fast_no_views"), lots_no_views, spatial_grid = c(0, 100, 400))
+overlap_views_buffers <- buffer_check_tables(predictions_no_views_buffer)
+overlap_views_buffers$gains %>% select(property_model, design, radius, k, n, without, with, gain, lower, upper)
+overlap_views_buffers$contrast
+save_table(overlap_views_buffers$gains, "overlap_views_buffers")
+save_table(overlap_views_buffers$contrast, "overlap_views_buffers_contrast")
+```

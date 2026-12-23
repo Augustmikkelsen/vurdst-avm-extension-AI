@@ -182,7 +182,8 @@ run_paper2_overlap <- function() {
   run_chunks(rmd, c("paths", "setup", "Load and preprocess", "Cross-validation folds"))
   if (load_property_models()) run_chunks(rmd, "Load property model")
   run_chunks(rmd, c("Prediction helpers", "Standardization", "Standardized values", "Matched setup", "Matched outer folds",
-                    "Overlap setup", "Overlap strata", "Overlap parcel folds", "Overlap house exclusion"))
+                    "Overlap setup", "Overlap strata", "Overlap parcel folds", "Overlap house exclusion",
+                    "Overlap buffers", "Overlap views"))
 }
 
 knit_notebook <- function(rmd, paper) {
