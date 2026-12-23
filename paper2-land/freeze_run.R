@@ -5,7 +5,8 @@
 #   Rscript paper2-land/freeze_run.R [label]
 #
 # Run from the repository root. Makes output/paper2/frozen/<date>_<commit>[_label]/
-# with a copy of every table and figure in output/paper2/saved_files_v2 and hard
+# with a copy of every table and figure in output/paper2/saved_files_v2 (or the
+# folder named by PAPER2_OUTPUT) and hard
 # links to the cache files, so the large cache costs no extra disk space. The
 # cache always writes a new file and renames it over the old one, so a later
 # run never changes a frozen cache file. Tables and figures are overwritten in
@@ -17,18 +18,51 @@
 # R and package versions, and the size and modification time of every file.
 # Tables (csv) also get a SHA-256, so a later run can be compared with them.
 
+#
+#   Rscript paper2-land/freeze_run.R --verify output/paper2/frozen/<name>
+#
+# checks a frozen folder against its manifest: every file is there with the
+# same size and modification time, and every table has the same SHA-256. It
+# stops with a list of the files that differ.
+#
+# Frozen files are made read-only. A hard-linked cache file shares its
+# permissions with the live cache file, so the live one becomes read-only too.
+# That does no harm, because cached() never writes into an existing file: it
+# writes a new file and renames it over the old name, which replaces the name
+# in the live cache only. Anything that tried to write into a frozen file in
+# place would fail instead of changing it.
+
 args <- commandArgs(trailingOnly = TRUE)
+sha256 <- function(path) if (file.exists(path)) digest::digest(file = path, algo = "sha256") else NA_character_
+
+if (length(args) >= 1 && args[1] == "--verify") {
+  if (length(args) < 2) stop("Usage: Rscript paper2-land/freeze_run.R --verify <frozen folder>")
+  frozen <- args[2]
+  manifest <- jsonlite::read_json(file.path(frozen, "manifest.json"))
+  problems <- unlist(lapply(manifest$files, function(f) {
+    path <- file.path(frozen, f$path)
+    if (!file.exists(path)) return(paste(f$path, "is missing"))
+    info <- file.info(path)
+    out <- character()
+    if (info$size != f$bytes) out <- c(out, paste(f$path, "has changed size"))
+    if (format(info$mtime, "%Y-%m-%dT%H:%M:%S") != f$modified) out <- c(out, paste(f$path, "has a new modification time"))
+    if (!is.null(f$sha256) && sha256(path) != f$sha256) out <- c(out, paste(f$path, "has changed content"))
+    out
+  }))
+  if (length(problems) > 0) stop(length(problems), " problems in ", frozen, ":\n", paste(problems, collapse = "\n"))
+  message("All ", length(manifest$files), " files in ", frozen, " match the manifest (frozen at ", manifest$frozen_at, ", commit ", substr(manifest$git_commit, 1, 7), ").")
+  quit(save = "no")
+}
+
 label <- if (length(args) > 0) paste0("_", gsub("[^A-Za-z0-9-]+", "-", args[1])) else ""
 
 root <- normalizePath(".")
-source_dir <- file.path(root, "output", "paper2", "saved_files_v2")
+source_dir <- file.path(root, "output", "paper2", Sys.getenv("PAPER2_OUTPUT", "saved_files_v2"))
 if (!dir.exists(source_dir)) stop("No results to freeze in ", source_dir, ". Run from the repository root.")
 
 git <- function(...) tryCatch(system2("git", c("-C", shQuote(root), ...), stdout = TRUE, stderr = FALSE), error = function(e) NA_character_)
 commit <- git("rev-parse", "HEAD")
 dirty <- length(git("status", "--porcelain", "--untracked-files=no")) > 0
-sha256 <- function(path) if (file.exists(path)) digest::digest(file = path, algo = "sha256") else NA_character_
-
 target <- file.path(root, "output", "paper2", "frozen",
                     paste0(format(Sys.time(), "%Y%m%d-%H%M"), "_", substr(commit, 1, 7), label))
 if (dir.exists(target)) stop(target, " exists already.")
@@ -59,5 +93,6 @@ manifest <- list(
     sha256 = if (grepl("\\.csv$", files[i])) sha256(file.path(source_dir, files[i])) else NULL))
 )
 jsonlite::write_json(manifest, file.path(target, "manifest.json"), auto_unbox = TRUE, pretty = TRUE, null = "null")
+Sys.chmod(c(file.path(target, files), file.path(target, "manifest.json")), mode = "0444", use_umask = FALSE)
 message("Froze ", length(files), " files (", round(sum(info$size) / 1e9, 1), " GB; cache files as hard links where possible) in ", target)
 if (dirty) message("Note: the working tree had uncommitted changes; the commit alone does not describe the code that ran.")

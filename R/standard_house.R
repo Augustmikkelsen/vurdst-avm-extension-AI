@@ -147,7 +147,8 @@ exceeds_property <- function(values, stock) {
 # Land values of the stock from the matched model of Section 11 with and without
 # EV_S, at the same spatial detail in both arms, fitted to all lots
 stock_matched_values <- function(lots, stock, k) {
-  cached(sprintf("house_stock_matched_k%d", k), {
+  fingerprint <- input_fingerprint(matched_data(lots), matched_data(stock), k)
+  cached(sprintf("house_stock_matched_k%d__%s", k, fingerprint), {
     value <- function(with_ev) {
       model <- fit_gamma(matched_formula(lots, k, with_ev), lots)
       as.numeric(predict(model, stock, type = "response", discrete = TRUE, block.size = 50000))

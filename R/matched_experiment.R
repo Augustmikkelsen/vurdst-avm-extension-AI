@@ -26,7 +26,8 @@ view_variables <- c("ocean_view", "lake_view")
 # over the four property models). Coordinates are in kilometres.
 matched_lots <- function(lots, ev, spec) {
   stopifnot(identical(lots$obs_id, ev$obs_id))
-  out <- data.frame(row = seq_len(nrow(lots)), obs_id = lots$obs_id,
+  stopifnot(!is.null(lots$transaction_key), !anyDuplicated(lots$transaction_key))
+  out <- data.frame(row = seq_len(nrow(lots)), obs_id = lots$obs_id, transaction_key = lots$transaction_key,
                     price = lots$sales_price, t = lots$sales_date_numeric,
                     m = factor(as.character(lots$municipality_type), levels = municipality_type_levels),
                     municipality = as.character(lots$municipality),
@@ -166,6 +167,36 @@ predict_curve <- function(training, test, form) {
 }
 
 # ------------------------------------------------------------------------------
+# Cache fingerprints
+# ------------------------------------------------------------------------------
+
+# Every cached result of the matched experiment is stored under a name that
+# ends in a fingerprint of its inputs: the rows and columns of the data that
+# the fit uses, its arguments, and the code of the functions that fit it. A
+# change to any of them gives a new file name, so an old cache file is never
+# read for new inputs. (Changes to mgcv itself are not covered; the freeze
+# manifest records the package versions.)
+matched_columns <- c("row", "obs_id", "transaction_key", "price", "t", "m", "municipality", "east", "north",
+                     "floor_area", "rest_area", "coverage_missing", amenity_variables, "x")
+matched_code <- c("fit_gamma", "predict_response", "clamp_areas", "amenity_terms", "spatial_term",
+                  "matched_formula", "predict_matched", "predict_curve", "nearest_distance",
+                  "predict_draw", "resample_municipalities", "resample_folds", "group_folds", "design_groups")
+
+# Deparsed without source references, so that the same code gives the same
+# fingerprint whether it was sourced, purled or typed in
+code_text <- function(names) {
+  lapply(names, function(f) deparse(get(f, mode = "function"), control = c("keepNA", "keepInteger", "niceNames", "showAttributes")))
+}
+
+input_fingerprint <- function(..., code = matched_code) {
+  substr(rlang::hash(list(..., code = code_text(code), lot_terms = lot_terms)), 1, 12)
+}
+
+matched_data <- function(data, rows = seq_len(nrow(data))) {
+  data[rows, intersect(matched_columns, names(data)), drop = FALSE]
+}
+
+# ------------------------------------------------------------------------------
 # Running training sets
 # ------------------------------------------------------------------------------
 
@@ -174,18 +205,31 @@ predict_curve <- function(training, test, form) {
 # `spatial_grid` to NULL to run only the curves named in `curves`.
 run_split <- function(split, data, spatial_grid = matched_spatial_grid, curves = NULL) {
   out <- run_split_cached(split, data, spatial_grid, curves)
-  # Cache files written before the obs_id column existed get it from the
-  # current data; newer ones are checked against it.
-  if (is.null(out$obs_id)) out$obs_id <- data$obs_id[out$row]
-  if (!identical(as.numeric(out$obs_id), as.numeric(data$obs_id[out$row]))) {
-    stop("Cached predictions for ", split$key, " do not match the current lot data (obs_id differs). Delete the stale matched_*.rds cache files.")
+  if (is.null(out$obs_id) || (!is.null(data$transaction_key) && is.null(out$transaction_key))) {
+    stop("Cached predictions for ", split$key, " carry no sale identifiers. Delete the stale matched_*.rds cache files.")
   }
+  check_sales(out, data, paste("predictions for", split$key))
   out
 }
 
+# Cached predictions carry the obs_id and the transaction key (kind of row,
+# property id and sale date) of every row. Both must match the current data.
+# Predictions computed in memory from the current data (such as the residual
+# method) may carry neither.
+check_sales <- function(predictions, data, what = "predictions") {
+  stopifnot(all(predictions$row >= 1 & predictions$row <= nrow(data)))
+  ok <- TRUE
+  if (!is.null(predictions$obs_id)) ok <- identical(as.numeric(predictions$obs_id), as.numeric(data$obs_id[predictions$row]))
+  if (!is.null(predictions$transaction_key)) ok <- ok && identical(predictions$transaction_key, data$transaction_key[predictions$row])
+  if (!ok) stop("Cached ", what, " do not match the current lot data. Delete the stale matched_*.rds cache files.")
+  invisible(TRUE)
+}
+
 run_split_cached <- function(split, data, spatial_grid, curves) {
-  cached(paste0("matched_", split$key), {
-    if (!is.null(split$x)) data$x <- split$x
+  if (!is.null(split$x)) data$x <- split$x
+  fingerprint <- input_fingerprint(matched_data(data, split$training), matched_data(data, split$test),
+                                   as.numeric(spatial_grid), curves, split$time_cap, split$info)
+  cached(paste0("matched_", split$key, "__", fingerprint), {
     training <- data[split$training, ]
     test <- data[split$test, ]
     if (!is.null(split$time_cap)) test$t <- pmin(test$t, max(training$t))
@@ -198,7 +242,8 @@ run_split_cached <- function(split, data, spatial_grid, curves) {
       data.frame(row = test$row, model = f, k = NA, with_ev = TRUE, prediction = predict_curve(training, test, f))
     })))
     out$distance <- nearest_distance(training, test)[match(out$row, test$row)]
-    out$obs_id <- data$obs_id[out$row]  # checked against the data when outcomes are attached
+    out$obs_id <- data$obs_id[out$row]  # checked against the data when the cache is read
+    out$transaction_key <- data$transaction_key[out$row]
     cbind(out, as.data.frame(split$info))
   })
 }
@@ -215,14 +260,11 @@ run_splits <- function(splits, data, ..., workers = matched_workers) {
   add_outcome(do.call(rbind, out), data)
 }
 
-# Outcomes are attached by row number. Predictions from run_split() carry the
-# obs_id of each row, which is checked against the current data here and when
-# a cache file is read, so that a reordered or filtered dataset cannot be scored
-# against old predictions. Cache files written before obs_id was stored cannot
-# be checked this way.
+# Outcomes are attached by row number, after checking that the obs_id and the
+# transaction key of every row match the current data, so that a reordered or
+# filtered dataset cannot be scored against old predictions.
 add_outcome <- function(predictions, data) {
-  stopifnot(all(predictions$row >= 1 & predictions$row <= nrow(data)))
-  if ("obs_id" %in% names(predictions)) stopifnot(identical(as.numeric(predictions$obs_id), as.numeric(data$obs_id[predictions$row])))
+  check_sales(predictions, data)
   predictions$price <- data$price[predictions$row]
   predictions$municipality <- data$municipality[predictions$row]
   predictions$hit <- 100 * (abs(predictions$prediction / predictions$price - 1) <= 0.2)
@@ -326,14 +368,18 @@ drop_smooths <- function(formula, drop) {
 # (1e-7) is never reached for some years, because the last iterations alternate
 # between two solutions whose deviance differs by less than 0.01 per cent.
 fast_property_x <- function(key, training, lots, ref, time_cap = Inf, grid_m = 500, threads = 1, drop = NULL) {
-  cached(paste0("matched_property_", key), {
+  formula <- drop_smooths(make_gam2_formula(k_spatial, k_other, ref), drop)
+  fingerprint <- input_fingerprint(training, lots, paste(deparse(formula), collapse = " "), time_cap, grid_m, spec_main,
+                                   standard_houses, reference_values, T_ref,
+                                   code = c("standard_property_value", "standardize", "predict_model"))
+  cached(paste0("matched_property_", key, "__", fingerprint), {
     round_coordinates <- function(d) {
       d$coordinate_east <- round(d$coordinate_east / grid_m) * grid_m
       d$coordinate_north <- round(d$coordinate_north / grid_m) * grid_m
       d
     }
     start <- Sys.time()
-    model <- mgcv::bam(drop_smooths(make_gam2_formula(k_spatial, k_other, ref), drop), data = round_coordinates(training),
+    model <- mgcv::bam(formula, data = round_coordinates(training),
                        family = tw(link = "log"), method = "fREML", discrete = 1e6, nthreads = threads,
                        control = mgcv::gam.control(epsilon = 1e-4))
     value <- standard_property_value(lots, model, spec_main, time_cap)
@@ -456,7 +502,8 @@ predict_draw <- function(training, test, k, with_ev) {
 
 # Refit with the spatial detail of each arm given
 refit_draw <- function(draw, data, design, k_without, k_with, n_folds = 5) {
-  cached(sprintf("matched_refit_%s_%03d", design, draw), {
+  fingerprint <- input_fingerprint(matched_data(data), design, k_without, k_with, n_folds)
+  cached(sprintf("matched_refit_%s_%03d__%s", design, draw, fingerprint), {
     sample_data <- resample_municipalities(draw, data)
     fold <- resample_folds(sample_data, design, n_folds, 2000 + draw)
     hit <- matrix(NA_real_, nrow(sample_data), 2)
@@ -475,7 +522,8 @@ refit_draw <- function(draw, data, design, k_without, k_with, n_folds = 5) {
 # Refit and choose the spatial detail of each arm again on inner folds, as in
 # Section 11.3
 retune_draw <- function(draw, data, design, grid, n_folds = 5, n_inner = 4) {
-  cached(sprintf("matched_retune_%s_%03d", design, draw), {
+  fingerprint <- input_fingerprint(matched_data(data), design, as.numeric(grid), n_folds, n_inner)
+  cached(sprintf("matched_retune_%s_%03d__%s", design, draw, fingerprint), {
     sample_data <- resample_municipalities(draw, data)
     fold <- resample_folds(sample_data, design, n_folds, 2000 + draw)
     out <- do.call(rbind, lapply(seq_len(n_folds), function(i) {
