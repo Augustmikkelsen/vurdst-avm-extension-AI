@@ -23,7 +23,8 @@ The property model is the municipality-type GAM from `paper1-gam/analysis.Rmd`
 (Paper 1). This notebook does not refit or modify it. It reads the four fitted
 cross-validation models from `output/paper1/saved_files/models_gam2.rds`, so
 `paper1-gam/analysis.Rmd` must have been run first. All outputs of this
-notebook are written to `output/paper2/saved_files_v2/`.
+notebook are written to `output/paper2/saved_files_v2/`, or to the folder named
+by the environment variable `PAPER2_OUTPUT`.
 
 The notebook is organized as follows:
 
@@ -201,7 +202,7 @@ run_temporal_cv <- as.logical(Sys.getenv("PAPER2_RUN_TEMPORAL", "FALSE"))  # ref
 run_buffer_cv   <- as.logical(Sys.getenv("PAPER2_RUN_BUFFER", "FALSE"))    # buffer validation (slow: refits the spatial lot models per round and radius)
 run_matched     <- as.logical(Sys.getenv("PAPER2_RUN_MATCHED", "FALSE"))  # matched experiment with and without house prices (Section 11, a few hours)
 run_overlap     <- as.logical(Sys.getenv("PAPER2_RUN_OVERLAP", "FALSE"))  # overlap with other sales of the same property (Section 13, after Section 11)
-use_cache       <- TRUE   # reuse cached results in saved_files_v2/cache
+use_cache       <- TRUE   # reuse cached results in <output folder>/cache
 
 # Optional input files. They are used only if they exist.
 file_lot_sales_prefilter <- file.path(dir_data, "lot_sales_prefilter.rds")  # lot sales before the price filter
@@ -210,7 +211,9 @@ file_construction_cost   <- file.path(dir_data, "construction_cost.rds")    # DK
 plan(multisession, workers = as.integer(Sys.getenv("AVM_WORKERS", N)))
 options(future.globals.maxSize = 10 * 1024^3)
 
-dir_out <- "saved_files_v2"
+# PAPER2_OUTPUT names another output folder below output/paper2, for example
+# to rerun from an empty cache without touching saved_files_v2
+dir_out <- Sys.getenv("PAPER2_OUTPUT", "saved_files_v2")
 dir_cache <- file.path(dir_out, "cache")
 dir_fig <- file.path(dir_out, "figures")
 for (d in c(dir_out, dir_cache, dir_fig)) if (!dir.exists(d)) dir.create(d, recursive = TRUE)
@@ -310,8 +313,13 @@ dataset <- load_model_dataset()
 
 # `id` identifies a property, and repeated sales of the same property share
 # it. `obs_id` is a unique key for each row and is used to join and split.
-dataset <- dataset %>% mutate(obs_id = row_number())
-stopifnot(!anyDuplicated(dataset$obs_id))
+# Because obs_id is a row number, it does not identify a sale by itself:
+# `transaction_key` (kind of row, property id and sale date) does, and is
+# stored with every cached prediction of the matched experiment and checked
+# against the data when the cache is read.
+dataset <- dataset %>% mutate(obs_id = row_number(),
+                              transaction_key = paste(type, id, sales_date, sep = "|"))
+stopifnot(!anyDuplicated(dataset$obs_id), !anyDuplicated(dataset$transaction_key))
 
 table(dataset$type)
 
@@ -612,13 +620,32 @@ spec_diagnostic_variants <- list(
   list(house = "reference", lot_size = "reference", time = "T")
 )
 
-ev_lots <- cached("ev_lots", {
+# The cache names of EV_S carry a fingerprint of the property models, the data
+# and the code that computes it, so that a change to any of them is recomputed.
+# Without the property models (models_gam2.rds is not loaded), the newest
+# existing file of the same kind is read instead, with a warning.
+ev_fingerprint <- function(data, specs) {
+  code <- lapply(list(standardize, standard_property_value, property_value, predict_model), deparse,
+                 control = c("keepNA", "keepInteger", "niceNames", "showAttributes"))
+  substr(rlang::hash(list(data, specs, lapply(models_gam2, coef), standard_houses, reference_values, T_ref, code)), 1, 12)
+}
+
+cached_ev <- function(name, data, specs, expr) {
+  if (exists("models_gam2")) return(cached(paste0(name, "__", ev_fingerprint(data, specs)), expr))
+  files <- list.files(dir_cache, pattern = paste0("^", name, "(__[0-9a-f]+)?[.]rds$"), full.names = TRUE)
+  if (length(files) == 0) stop("The property models are not loaded and there is no cached ", name, " file")
+  file <- files[which.max(file.mtime(files))]
+  warning("The property models are not loaded; reading ", basename(file), " without checking that it matches the current inputs")
+  readRDS(file)
+}
+
+ev_lots <- cached_ev("ev_lots", dataset_lot_sales_cv, spec_diagnostic_variants, {
   out <- dataset_lot_sales_cv
   for (s in spec_diagnostic_variants) out <- add_standard_values(out, s)
   out %>% select(obs_id, starts_with("ev_s__"))
 })
 
-ev_stock <- cached("ev_stock", {
+ev_stock <- cached_ev("ev_stock", dataset_properties, spec_diagnostic_variants[-1], {
   out <- dataset_properties
   # For the stock the sale date equals T_ref, so "sale" and "T" coincide.
   for (s in spec_diagnostic_variants[-1]) out <- add_standard_values(out, s)
@@ -626,7 +653,7 @@ ev_stock <- cached("ev_stock", {
   out %>% select(obs_id, starts_with("ev_s__"), starts_with("ev__"))
 })
 
-ev_property_sales <- cached("ev_property_sales", {
+ev_property_sales <- cached_ev("ev_property_sales", dataset_property_sales_cv, "reference_actual_T", {
   out <- add_standard_values(dataset_property_sales_cv, list(house = "reference", lot_size = "actual", time = "T"))
   out %>% select(obs_id, starts_with("ev_s__"))
 })
