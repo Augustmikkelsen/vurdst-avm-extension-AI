@@ -28,8 +28,8 @@
 #                  PAPER2_TEMPORAL_ALL to include them. The builder's models with
 #                  a log land price stay off, because they do not converge.
 #   paper2-matched Runs only Sections 11 and 12 of paper2-land/analysis.Rmd and the setup it
-#                  needs, without knitting. Uses the cached standardized values
-#                  (ev_lots.rds) if they exist, and otherwise Paper 1's models.
+#                  needs, without knitting. Needs Paper 1's models to check the
+#                  cached standardized values (ev_lots__*.rds).
 #   paper2-overlap Runs Section 13 (repeated lot sales and later house sales on the
 #                  same property) after the chunks of Section 11.1 it builds on.
 #
@@ -40,6 +40,9 @@
 #                       parallel (default 1). Each worker can need as much memory
 #                       as the main R process.
 #   AVM_FORMAT          "html" (default) or "pdf" (needs LaTeX).
+#   PAPER2_OUTPUT       Output folder of Paper 2 below output/paper2 (default
+#                       saved_files_v2), for example saved_files_v3 for a rerun
+#                       from an empty cache. The cache is in its cache/ folder.
 #   PAPER2_RUN_MODELS   "TRUE" to fit the Paper 2 land models (Sections 5-10).
 #   PAPER2_RUN_MATCHED  "TRUE" to include the matched experiment (Section 11) when
 #                       knitting Paper 2.
@@ -139,6 +142,18 @@ fit_paper1_models <- function() {
   future::plan(future::sequential)
 }
 
+# Output folder of Paper 2 below output/paper2 (see PAPER2_OUTPUT)
+paper2_output <- Sys.getenv("PAPER2_OUTPUT", "saved_files_v2")
+
+# The standardized values are cached under a fingerprint of Paper 1's property
+# models, so the models are loaded whenever they exist. Without them the
+# notebook reads the newest cached values, with a warning.
+load_property_models <- function() {
+  if (file.exists(file.path(root, "output", "paper1", "saved_files", "models_gam2.rds"))) return(TRUE)
+  warning("output/paper1/saved_files/models_gam2.rds not found: the cached standardized values are used unchecked")
+  FALSE
+}
+
 run_paper2_matched <- function() {
   Sys.setenv(PAPER2_RUN_MATCHED = "TRUE")
   dir_paper2 <- file.path(root, "output", "paper2")
@@ -147,8 +162,8 @@ run_paper2_matched <- function() {
   on.exit(setwd(old_wd), add = TRUE)
   rmd <- file.path(root, "paper2-land", "analysis.Rmd")
   run_chunks(rmd, c("paths", "setup", "Load and preprocess", "Cross-validation folds"))
-  if (!file.exists(file.path(dir_paper2, "saved_files_v2", "cache", "ev_lots.rds"))) run_chunks(rmd, "Load property model")
-  need_rescaling <- !file.exists(file.path(dir_paper2, "saved_files_v2", "check_rescaling_by_house.csv"))
+  if (load_property_models()) run_chunks(rmd, "Load property model")
+  need_rescaling <- !file.exists(file.path(dir_paper2, paper2_output, "check_rescaling_by_house.csv"))
   if (need_rescaling) run_chunks(rmd, c("Load property model", "Prediction helpers", "Standardization", "Standardization checks"))
   run_chunks(rmd, c("Prediction helpers", "Standardization", "Standardized values", "Matched setup", "Matched outer folds", "Matched buffers", "Matched random removal", "Matched information",
                     "Matched tuning", "Matched refitting", "Matched forward", "Matched residual", "Matched ratio study",
@@ -165,7 +180,7 @@ run_paper2_overlap <- function() {
   on.exit(setwd(old_wd), add = TRUE)
   rmd <- file.path(root, "paper2-land", "analysis.Rmd")
   run_chunks(rmd, c("paths", "setup", "Load and preprocess", "Cross-validation folds"))
-  if (!file.exists(file.path(dir_paper2, "saved_files_v2", "cache", "ev_lots.rds"))) run_chunks(rmd, "Load property model")
+  if (load_property_models()) run_chunks(rmd, "Load property model")
   run_chunks(rmd, c("Prediction helpers", "Standardization", "Standardized values", "Matched setup", "Matched outer folds",
                     "Overlap setup", "Overlap strata", "Overlap parcel folds", "Overlap house exclusion"))
 }
