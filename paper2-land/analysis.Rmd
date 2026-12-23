@@ -2329,9 +2329,33 @@ if (run_buffer_cv) {
 # explode). At each fraction below 1, the basis dimension of A1 and A8 is
 # therefore reselected by validation LMAPE, as in Section 7, among the grid
 # values with at least `min_lots_per_basis` training lots per basis function.
+#
+# At 10% of the lot sales the unclamped A8 gave one prediction with a ratio of
+# about 1e36, which makes MAPE, COD and PRD for that fraction meaningless. The
+# learning curve therefore also runs A8 with clamped lot terms (A8c), and saves
+# the most extreme predictions at each fraction with flags for which variables
+# of the held-out lot lie outside the range of its training lots.
 learning_all <- as.logical(Sys.getenv("PAPER2_LEARNING_ALL", "FALSE"))
 learning_keys <- if (learning_all) names(methods_C) else c("A1", "A7", "A7s", "A8")
-method_names_learning <- map_chr(methods_C[learning_keys], "name")
+methods_learning <- c(methods_C[learning_keys], methods_clamped["A8c"])
+method_names_learning <- map_chr(methods_learning, "name")
+# (EV_S is computed per split and is not flagged here)
+learning_range_vars <- c("floor_area", "rest_area", "lot_size",
+                         "maximum_coverage_percentage", "number_of_divisions")
+
+# Flags, per held-out lot, for variables outside the range of the training lots
+range_flags <- function(splits, scheme_name) {
+  vars <- intersect(learning_range_vars, names(dataset_lot_sales_cv))
+  map_dfr(splits, function(sp) {
+    train <- dataset_lot_sales_cv %>% filter(obs_id %in% sp$train_ids)
+    test <- dataset_lot_sales_cv %>% filter(obs_id %in% sp$test_ids)
+    out <- tibble(obs_id = test$obs_id, split_name = sp$name, scheme = scheme_name)
+    for (v in vars) {
+      out[[paste0(v, "_outside")]] <- test[[v]] < min(train[[v]], na.rm = TRUE) | test[[v]] > max(train[[v]], na.rm = TRUE)
+    }
+    out
+  })
+}
 
 learning_runs <- map(learning_fractions[learning_fractions < 1], function(f) {
   splits <- scheme_random(fraction = f)
@@ -2351,20 +2375,38 @@ learning_runs <- map(learning_fractions[learning_fractions < 1], function(f) {
 
   selected <- k_runs %>% semi_join(k_best, by = c("family", "k")) %>%
               mutate(method = methods_C[[family[1]]]$name, .by = family)
-  others <- bind_rows(map(methods_C[setdiff(learning_keys, "A1")],
-                          ~run_cv(.x, splits, scheme_name)$predictions))
+  others <- bind_rows(map(methods_learning[setdiff(names(methods_learning), "A1")],
+                          ~run_cv(.x, splits, scheme_name)$predictions %>% mutate(scheme = scheme_name)))
+  others <- others %>% mutate(k = if_else(method %in% c(methods_C$A8$name, methods_clamped$A8c$name),
+                                          k_selected[["A8"]], NA_real_))
   list(predictions = bind_rows(selected %>% select(-family), others) %>% mutate(fraction = f),
-       k_table = k_table)
+       k_table = k_table,
+       flags = range_flags(splits, scheme_name) %>% mutate(fraction = f))
 })
 
 predictions_C_learning <- bind_rows(
   map(learning_runs, "predictions"),
-  predictions_A %>% filter(method %in% method_names_learning) %>%
+  bind_rows(predictions_A, predictions_C_random_extra) %>% filter(method %in% method_names_learning) %>%
     mutate(fraction = 1, k = case_when(method == methods_C$A1$name ~ k_selected[["A1"]],
-                                       method == methods_C$A8$name ~ k_selected[["A8"]]))
+                                       method %in% c(methods_C$A8$name, methods_clamped$A8c$name) ~ k_selected[["A8"]]))
 )
 learning_k_selection <- bind_rows(map(learning_runs, "k_table"))
 save_table(learning_k_selection, "expC_learning_k_selection")
+
+# The most extreme predictions at each fraction below 1, with range flags
+learning_extreme_top <- bind_rows(map(learning_runs, "predictions")) %>%
+                        filter(predicted > 0) %>%
+                        mutate(ratio = predicted / sales_price, abs_log_ratio = abs(log(ratio))) %>%
+                        left_join(bind_rows(map(learning_runs, "flags")) %>% select(-scheme),
+                                  by = c("fraction", "obs_id", "split_name")) %>%
+                        left_join(dataset_lot_sales_cv %>%
+                                    select(obs_id, any_of(learning_range_vars)), by = "obs_id") %>%
+                        group_by(fraction, method) %>%
+                        slice_max(abs_log_ratio, n = 10, with_ties = FALSE) %>% ungroup() %>%
+                        select(fraction, method, split_name, obs_id, municipality_type, sales_price, predicted, ratio,
+                               any_of(learning_range_vars), ends_with("_outside"))
+save_table(learning_extreme_top, "expC_learning_extreme_top10")
+learning_extreme_top %>% filter(ratio > 5)
 
 # ------------------------------------------------------------------------------
 # Temporal forward validation (refits the property model at each cut-off)
