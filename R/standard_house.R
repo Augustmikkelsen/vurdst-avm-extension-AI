@@ -134,33 +134,45 @@ stock_difference <- function(values, distance) {
 # A dated building cost inside the curve
 # ------------------------------------------------------------------------------
 
-# National smooth curve in EV_S minus a building cost. The cost is `share` of the
-# mean EV_S of the lots at T_ref and is deflated by `growth` a year to the sale
-# date. `factor` is the value of the standard house relative to the reference
-# house. The cost follows it unless `fixed_cost` is TRUE.
-cost_curve <- function(training, test, share, growth, mean_value, factor = 1, fixed_cost = FALSE) {
+# Curve in EV_S minus a building cost: one national smooth curve, or a
+# log-linear curve with regional levels. The cost is `share` of the mean EV_S of
+# the lots at T_ref and is deflated by `growth` a year to the sale date. `factor`
+# is the value of the standard house relative to the reference house. The cost
+# follows it unless `fixed_cost` is TRUE. The log-linear curve is not defined
+# where the cost exceeds EV_S: such lots are not used for estimation, and such
+# parcels have no prediction.
+cost_curve <- function(training, test, share, growth, mean_value, factor = 1, fixed_cost = FALSE, curve = "smooth") {
   cost <- function(d) share * mean_value * (if (fixed_cost) 1 else factor) * (1 + growth)^(-(T_ref - d$t)) / 1e6
   training$z <- factor * exp(training$x) / 1e6 - cost(training)
   test <- clamp_areas(test, training)
   test$z <- factor * exp(test$x) / 1e6 - cost(test)
-  predict_response(fit_gamma(paste("price ~ s(z, k = 10) +", lot_terms), training), test)
+  if (curve == "smooth") return(predict_response(fit_gamma(paste("price ~ s(z, k = 10) +", lot_terms), training), test))
+  defined <- test$z > 0
+  prediction <- rep(NA_real_, nrow(test))
+  model <- fit_gamma(paste("price ~ m + log(z) +", lot_terms), training[training$z > 0, ])
+  prediction[defined] <- predict_response(model, test[defined, ])
+  prediction
 }
 
-cost_sensitivity <- function(lots, stock, splits, shares = c(0.25, 0.5, 0.75), growth = 0.02, factor = 1.6) {
+cost_sensitivity <- function(lots, stock, splits, shares = c(0.25, 0.5, 0.75), growth = 0.02, factor = 1.6, curve = "smooth") {
   mean_value <- mean(exp(lots$x))
-  none <- cost_curve(lots, stock, 0, growth, mean_value)
+  value <- function(share, ...) cost_curve(lots, stock, share, growth, mean_value, ..., curve = curve)
+  # Parcels without a prediction on either side are left out of the changes
+  change <- function(a, b) { both <- !is.na(a) & !is.na(b); change_summary(a[both], b[both]) }
+  none <- value(0)
   held_out <- function(share, design) {
     p <- do.call(rbind, lapply(Filter(function(s) s$info$design == design, splits), function(s) {
-      data.frame(row = s$test, prediction = cost_curve(lots[s$training, ], lots[s$test, ], share, growth, mean_value))
+      data.frame(row = s$test, prediction = cost_curve(lots[s$training, ], lots[s$test, ], share, growth, mean_value, curve = curve))
     }))
-    mean(add_outcome(p, lots)$hit)
+    hit <- abs(p$prediction / lots$price[p$row] - 1) <= 0.2
+    100 * mean(hit & !is.na(hit))  # no prediction counts as a miss
   }
   do.call(rbind, lapply(c(0, shares), function(share) {
-    base <- cost_curve(lots, stock, share, growth, mean_value)
-    against_none <- change_summary(base, none)
-    follows <- change_summary(cost_curve(lots, stock, share, growth, mean_value, factor), base)
-    fixed <- change_summary(cost_curve(lots, stock, share, growth, mean_value, factor, fixed_cost = TRUE), base)
-    data.frame(share = share, random = held_out(share, "random"), municipality = held_out(share, "municipality"),
+    base <- value(share)
+    against_none <- change(base, none)
+    follows <- change(value(share, factor), base)
+    fixed <- change(value(share, factor, fixed_cost = TRUE), base)
+    data.frame(curve = curve, share = share, undefined = 100 * mean(is.na(base)), random = held_out(share, "random"), municipality = held_out(share, "municipality"),
                median = against_none$median, p90 = against_none$p90, follows_max = follows$max, fixed_median = fixed$median, fixed_p90 = fixed$p90)
   }))
 }

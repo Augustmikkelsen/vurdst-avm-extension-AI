@@ -3483,7 +3483,8 @@ standard house when the cost does not follow the value of the house.
 
 ```{r House cost, eval=run_matched}
 
-house_cost <- cost_sensitivity(lots_matched, stock_house, splits_outer)
+house_cost <- rbind(cost_sensitivity(lots_matched, stock_house, splits_outer),
+                    cost_sensitivity(lots_matched, stock_house, splits_outer, shares = c(0.25, 0.5), curve = "loglinear_levels"))
 house_cost
 save_table(house_cost, "house_cost")
 ```
