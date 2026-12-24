@@ -248,15 +248,21 @@ run_split_cached <- function(split, data, spatial_grid, curves) {
   })
 }
 
+# Stop if a parallel worker failed. A worker killed by the system (for example
+# out of memory) returns NULL, which rbind() would drop without a message.
+stop_if_failed <- function(results, labels) {
+  failed <- which(vapply(results, function(r) is.null(r) || inherits(r, "try-error"), logical(1)))
+  if (length(failed) == 0) return(invisible(results))
+  first <- results[[failed[1]]]
+  stop("Failed: ", paste(labels[failed], collapse = ", "), "\n", if (is.null(first)) "no result (worker killed?)" else first)
+}
+
 # Splits are independent, so they can run in parallel. Forking shares the data;
 # on Windows the splits run one at a time.
 run_splits <- function(splits, data, ..., workers = matched_workers) {
   if (.Platform$OS.type == "windows") workers <- 1
   out <- parallel::mclapply(splits, run_split, data = data, ..., mc.cores = workers, mc.preschedule = FALSE)
-  # A worker killed by the system (for example out of memory) returns NULL
-  failed <- vapply(out, function(o) is.null(o) || inherits(o, "try-error"), logical(1))
-  if (any(failed)) stop("Failed splits: ", paste(vapply(splits[failed], `[[`, "", "key"), collapse = ", "), "\n",
-                        if (is.null(out[[which(failed)[1]]])) "no result (worker killed?)" else out[[which(failed)[1]]])
+  stop_if_failed(out, vapply(splits, `[[`, "", "key"))
   add_outcome(do.call(rbind, out), data)
 }
 
@@ -558,8 +564,7 @@ refit_summary <- function(draws, estimate) {
 run_draws <- function(draws, f, ..., workers = matched_workers) {
   if (.Platform$OS.type == "windows") workers <- 1
   out <- parallel::mclapply(seq_len(draws), f, ..., mc.cores = workers, mc.preschedule = FALSE)
-  failed <- vapply(out, inherits, logical(1), "try-error")
-  if (any(failed)) stop("Failed draws: ", paste(which(failed), collapse = ", "), "\n", out[[which(failed)[1]]])
+  stop_if_failed(out, paste("draw", seq_len(draws)))
   do.call(rbind, out)
 }
 

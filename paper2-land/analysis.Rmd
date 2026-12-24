@@ -3458,6 +3458,8 @@ ev_forward <- parallel::mclapply(setNames(temporal_cutoffs, temporal_cutoffs), f
   fast_property_x(sprintf("cutoff_%d", cutoff), dataset_property_sales_cv %>% filter(sales_date_numeric < cutoff),
                   dataset_lot_sales_cv, ref, time_cap = cutoff)$x
 }, mc.cores = if (.Platform$OS.type == "windows") 1 else matched_property_workers, mc.preschedule = FALSE)
+# Without this check, a year whose worker was killed would use the main EV_S, which has seen later sales
+stop_if_failed(ev_forward, paste("property model before", temporal_cutoffs))
 
 predictions_forward <- run_splits(forward_splits(lots_matched, temporal_cutoffs, ev_forward), lots_matched)
 matched_forward <- gain_by(predictions_forward, c("design", "k"))
