@@ -20,8 +20,10 @@ preferable is a trade-off, not something the data can settle alone.
 
 - Prediction intervals for home valuations: Bastos & Paquette (2025); Hjort,
   Hermansen, Pensar & Williams (arXiv 2312.06531).
-- No study found that uses such intervals to design the caution in a tax base
-  (search of December 2026).
+- Values set at a lower percentile of each home's own error distribution:
+  Steinbakk & Aldrin (2012), Norwegian holiday homes. The closest precedent.
+- No comparison of deduction rules at equal revenue in a tax base found (search
+  of December 2026).
 
 ## Design
 

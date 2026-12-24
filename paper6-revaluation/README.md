@@ -28,6 +28,9 @@ would cost in accuracy, is an open question for any mass appraisal.
 ## What exists
 
 - How often to revalue: Kim & Hou (2025), Virginia and New York.
+- Counterpoint: Berry & Wang (2024 draft) argue that more frequent valuation may
+  not make assessments fairer. Adam, Hodge, Phillips & Xu (IFS R169, 2020)
+  recommend local indexing between valuations.
 - How much values jump when house models are refitted each quarter: Mayer,
   Bourassa, Hoesli & Scognamiglio (2019), Switzerland. The closest study found.
 - How stable individual predictions are: Riley & Collins (2023), in medicine.
