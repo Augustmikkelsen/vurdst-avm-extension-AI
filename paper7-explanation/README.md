@@ -33,6 +33,8 @@ the owner on one page: named sales, visible adjustments, one result?
    model, and averaged by distance. Leave out the home's own earlier sales.
 3. Compare with Papers I and III forward in time, on random folds and on
    spatially separated folds.
+   Give the flexible model the same variables as well as more, so that the cost
+   of a simple form is not mixed up with missing information.
 4. Vary the length of the explanation: the number of sales and of adjustments.
 
 The exact weights of an additive model on past sales are too spread out to serve
