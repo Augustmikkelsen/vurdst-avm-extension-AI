@@ -17,7 +17,8 @@
 #
 # Every version is fitted with and without a location surface of its own. Lots
 # are predicted for held-out groups of nearby lots, for held-out municipalities,
-# and with all lot sales within 5 km removed. House and summer house sales stay
+# and with all lot sales within 5 km removed. A last test removes lot sales within 1
+# to 10 km, and as many at random. House and summer house sales stay
 # known everywhere, except sales of the lots' own properties.
 #
 # The house models are additive, simpler than Paper 1's, with Gaussian errors in
@@ -127,6 +128,35 @@ difference <- function(d, a, b) {
 write_table(errors %>% group_by(design, k) %>%
               group_modify(~ bind_rows(difference(.x, "Summer house price", "No house price"), difference(.x, "House price", "No house price"),
                                        difference(.x, "Summer house price", "House price"), difference(.x, "Both", "Summer house price"))), "differences")
+
+# Paper II's distance test. All training lots within a radius of any test lot are
+# removed. As a control, equally many are removed at random. If the house price
+# stands in for missing neighbours, its gain grows more when the near lots go.
+removals <- expand_grid(f = 1:40, radius = c(0, 1, 2, 5, 10), removal = c("Nearby lots", "Random lots"), k = c(0, 100)) %>%
+  filter(radius > 0 | removal == "Nearby lots")
+distance_errors <- bind_rows(parallel::mclapply(seq_len(nrow(removals)), function(i) {
+  r <- removals[i, ]
+  test <- which(lots$fold_buffer == r$f)
+  rest <- setdiff(seq_len(nrow(lots)), test)
+  near <- rest[nabor::knn(xy[test, , drop = FALSE], xy[rest, , drop = FALSE], k = 1)$nn.dists[, 1] < 1000 * r$radius]
+  set.seed(500 + r$f)
+  removed <- if (r$removal == "Nearby lots") near else sample(rest, length(near))
+  train <- lots[setdiff(rest, removed), ]
+  imap_dfr(versions[c("No house price", "Summer house price", "House price")], ~ tibble(r, left = nrow(train), version = .y, municipality = lots$municipality[test], row = test,
+             error = abs(as.numeric(predict(fit_lots(.x, r$k, train), lots[test, ])) - lots$log_price[test])))
+}, mc.cores = cores, mc.preschedule = FALSE))
+write_table(distance_errors %>% group_by(k, radius, removal, version) %>% summarise(left = mean(left), mean_abs_log_error = mean(error), .groups = "drop"), "distance")
+gains <- distance_errors %>% pivot_wider(names_from = version, values_from = error) %>% mutate(gain = `No house price` - `Summer house price`)
+contrast <- gains %>% filter(radius > 0) %>% select(k, radius, removal, municipality, row, gain) %>% pivot_wider(names_from = removal, values_from = gain) %>%
+  group_by(k, radius) %>% group_modify(function(d, key) {
+    m <- d %>% group_by(municipality) %>% summarise(s = sum(`Nearby lots` - `Random lots`), n = n())
+    set.seed(42)
+    boot <- replicate(2000, { i <- sample(nrow(m), replace = TRUE); sum(m$s[i]) / sum(m$n[i]) })
+    tibble(gain_nearby_removed = mean(d$`Nearby lots`), gain_random_removed = mean(d$`Random lots`), difference = sum(m$s) / sum(m$n),
+           low = quantile(boot, 0.025), high = quantile(boot, 0.975))
+  })
+write_table(contrast, "distance_contrast")
+print(as.data.frame(contrast), digits = 3)
 
 # Elasticity of the lot price with respect to the two standard values
 elasticity <- function(v) {
