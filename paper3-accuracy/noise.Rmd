@@ -32,7 +32,14 @@ library(splines)
 source(here::here("R", "paths.R"))
 source(here::here("R", "noise.R"))
 knitr::opts_chunk$set(message = FALSE, warning = FALSE)
-theme_set(theme_minimal())
+theme_set(theme_minimal(base_size = 11) +
+            theme(panel.grid.minor = element_blank(), legend.position = "top", legend.justification = "left",
+                  axis.title = element_text(colour = "#666666"), axis.text = element_text(colour = "#666666")))
+colours <- c("GAM" = "#257de0", "Noise, upper estimate" = "#f47230", "Noise, lower side only" = "#00b894")
+save_figure <- function(plot, name, width = 7, height = 4) {
+  ggsave(file.path(dir_out, paste0(name, ".pdf")), plot, width = width, height = height)
+  plot
+}
 
 dir_out <- file.path(paper_output_dir("paper3"), "saved_files")
 save_table <- function(x, name) {
@@ -193,6 +200,20 @@ ceiling_type <- bind_rows(c(list(All = ceiling_row(pairs)), lapply(split(pairs, 
 ceiling_value <- bind_rows(lapply(split(pairs, pairs$decile), ceiling_row), .id = "group")
 save_table(ceiling_type, "ceiling_by_type")
 save_table(ceiling_value, "ceiling_by_value")
+
+ceiling_type %>%
+  transmute(group = reorder(group, gam_PM20), GAM = gam_PM20, low = perfect_PM20, high = lower_side_PM20) %>%
+  {ggplot(., aes(y = group)) +
+     geom_segment(aes(x = GAM, xend = low, yend = group), colour = "#d9d9d9", linewidth = 0.6) +
+     geom_segment(aes(x = low, xend = high, yend = group), colour = "#666666", linewidth = 0.6) +
+     geom_point(aes(x = GAM, colour = "GAM"), size = 3) +
+     geom_point(aes(x = low, colour = "Noise, upper estimate"), size = 3) +
+     geom_point(aes(x = high, colour = "Noise, lower side only"), size = 3) +
+     geom_text(aes(x = GAM, label = scales::percent(GAM, 1)), nudge_y = 0.3, size = 3, colour = "#666666") +
+     scale_colour_manual(values = colours, breaks = names(colours)) +
+     scale_x_continuous(labels = scales::percent, limits = c(0.5, 1)) +
+     labs(x = "Sales within 20% of the price: the GAM and a perfect valuation", y = NULL, colour = NULL)} %>%
+  save_figure("fig_ceiling_by_type")
 ```
 
 # 4. Does the noise vary with the price?
@@ -223,11 +244,18 @@ elasticity <- function(p) {
 e <- cluster_bootstrap(pairs, pairs$id, elasticity, B)
 save_table(data.frame(sample = rownames(e), e), "noise_elasticity")
 
-ggplot(pairs, aes(exp(value) / 1e6)) +
-  geom_smooth(aes(y = abs(d) / sqrt(2), colour = "Noise (repeat sales)"), method = "gam", formula = y ~ s(x)) +
-  geom_smooth(aes(y = (abs(error1) + abs(error2)) / 2, colour = "GAM error"), method = "gam", formula = y ~ s(x)) +
-  scale_x_log10() + expand_limits(y = 0) +
-  labs(x = "Predicted value [million DKK, log scale]", y = "Mean absolute log error", colour = NULL)
+curve_data <- bind_rows(
+  transmute(pairs, value, y = (abs(error1) + abs(error2)) / 2, series = "GAM"),
+  transmute(pairs, value, y = abs(d) / sqrt(2), series = "Noise, upper estimate"),
+  transmute(mirror_lower_side(pairs), value, y = abs(d) / sqrt(2), series = "Noise, lower side only"))
+(ggplot(curve_data, aes(exp(value) / 1e6, y, colour = series, fill = series)) +
+  geom_smooth(method = "gam", formula = y ~ s(x), linewidth = 0.8, alpha = 0.15) +
+  scale_x_log10(breaks = c(0.5, 1, 2, 4, 8)) +
+  scale_colour_manual(values = colours, breaks = names(colours)) +
+  scale_fill_manual(values = colours, breaks = names(colours)) +
+  coord_cartesian(xlim = c(0.5, 9), ylim = c(0, NA)) +
+  labs(x = "Predicted value, million DKK (log scale)", y = "Mean absolute log error", colour = NULL, fill = NULL)) %>%
+  save_figure("fig_noise_by_value")
 ```
 
 # 5. Near-identical neighbours
@@ -293,6 +321,20 @@ total <- budget %>% summarise(municipality_type = "All", across(c(shared, noise,
                               mse = weighted.mean(mse, share_of_sales), share_of_sales = 1)
 budget <- bind_rows(total, budget) %>% mutate(house = 1 - shared - noise, house_low = 1 - shared - noise_high, house_high = 1 - shared - noise_low)
 save_table(budget, "error_budget")
+
+budget %>%
+  select(municipality_type, `Sale price noise` = noise, `Shared with neighbours` = shared, `The house itself` = house) %>%
+  pivot_longer(-municipality_type) %>%
+  mutate(municipality_type = factor(municipality_type, rev(budget$municipality_type)),
+         name = factor(name, c("The house itself", "Shared with neighbours", "Sale price noise"))) %>%
+  {ggplot(., aes(value, municipality_type, fill = name)) +
+     geom_col(width = 0.6, colour = "white", linewidth = 0.7) +
+     geom_text(aes(label = scales::percent(value, 1)), position = position_stack(vjust = 0.5), size = 3, colour = "white") +
+     scale_fill_manual(values = c("Sale price noise" = "#00b894", "Shared with neighbours" = "#6a4ce2", "The house itself" = "#ec4647"),
+                       breaks = c("Sale price noise", "Shared with neighbours", "The house itself")) +
+     scale_x_continuous(labels = scales::percent) +
+     labs(x = "Share of the GAM's mean squared error", y = NULL, fill = NULL)} %>%
+  save_figure("fig_error_budget")
 ```
 
 # 7. How far is the GAM from the ceiling?
