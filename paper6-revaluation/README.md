@@ -1,0 +1,49 @@
+# Paper VI: Fresh, indexed or averaged? (outline)
+
+**Status:** outline. No analysis yet.
+
+## Question
+
+When a home gets a new value relative to its neighbours, how much is the market
+and how much is that the model was fitted to other sales? Is a new valuation
+better than an indexed old one, or than an average of the two?
+
+## Why it matters
+
+Each new round moves homes relative to each other. If much of that movement
+comes from which sales happened to be in the data, owners see changes that mean
+little, and a rule that dampens them could cost no accuracy.
+
+## What exists
+
+- How often to revalue: Kim & Hou (2025), Virginia and New York.
+- Stability of updated pricing models in insurance: Côté & Côté
+  (arXiv 2611.17308).
+- No split of valuation changes into market and estimation noise found, and no
+  test of averaging rounds (search of December 2026).
+
+## Design
+
+1. Fit the house and land models to separate periods, and to random halves of
+   the same period. The difference between halves measures the noise. All
+   changes are relative to the municipality.
+2. Split the noise in land values into the part from the lot sales and the part
+   from the house prices behind the curve.
+3. Compare four rules on later sales that no model has seen: old value indexed,
+   new value, average of old and new, one model on both periods. Report accuracy
+   and how many homes move.
+4. Vary the index (national, regional, municipal) and the time between rounds.
+5. Repeat with at least three model types, because the noise share depends on
+   the model.
+
+Resampling with replacement should be avoided in step 1: duplicated sales make
+the smooth terms too flexible and overstate the noise. Use disjoint halves.
+
+## Data
+
+`data/model_dataset.rds`. Sales after 2023 would allow a longer test.
+
+## Main risk
+
+Dampening changes also slows the correction of true errors. The paper must show
+both sides. It says nothing about why any official valuation changed.
