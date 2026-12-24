@@ -15,6 +15,8 @@
 #   3. teardown_counts.csv, teardown_building.csv, teardown_curves.csv
 #                            number of teardown sales, whether their price follows
 #                            the land or the old house, and which curve predicts them
+#   4. extended_intervals.csv  how many prices fall inside the 95% prediction
+#                            intervals, before and after calibration by municipality type
 # ------------------------------------------------------------------------------
 
 for (f in c("matched_experiment.R", "local_kriging.R", "land_model_extended.R")) source(here::here("R", f), local = globalenv())
@@ -29,7 +31,7 @@ training_houses <- dataset_property_sales_cv[!dataset_property_sales_cv$id %in% 
 # `x` is the log price of the standard house at each lot, `houses` and
 # `houses_x` the log prediction for every house sale with its own building and
 # with the standard house
-property <- cached(paste0("extended_property_exact__", input_fingerprint(training_houses, dataset_lot_sales_cv, spec_main, standard_houses)), {
+property <- cached(paste0("extended_property_exact__", input_fingerprint(training_houses, dataset_lot_sales_cv, spec_main, standard_houses, deparse(make_gam2_formula(k_spatial, k_other, reference_values)))), {
   grid <- function(d) mutate(d, across(c(coordinate_east, coordinate_north), ~ round(.x / 500) * 500))
   model <- mgcv::bam(make_gam2_formula(k_spatial, k_other, reference_values), data = grid(training_houses), family = tw(link = "log"),
                      method = "fREML", discrete = 1e6, nthreads = matched_property_workers, control = mgcv::gam.control(epsilon = 1e-4))
@@ -138,3 +140,39 @@ teardown_curves <- bind_rows(lapply(c("unit", "linear", "loglinear", "loglinear_
 }))
 print(teardown_curves, digits = 3)
 save_table(teardown_curves, "teardown_curves")
+
+# ------------------------------------------------------------------------------
+# 4. Prediction intervals
+# ------------------------------------------------------------------------------
+
+interval_code <- c(extended_code, "interval_width", "log_sd", "standardized_error", "calibrate_interval")
+
+run_intervals <- function(split) {
+  training <- lots[split$training, ]; test <- lots[split$test, ]
+  cached(paste0("intervals_", split$key, "__", input_fingerprint(training, test, deparse(extended_formula), code = interval_code)), {
+    plain <- predict_kriged(fit_kriged(extended_formula(training), training), test)
+    # Calibrated on lots held out one by one, and in the same way as the test lots
+    widths <- list(random = interval_width(extended_formula, training, design_groups(training, "random")),
+                   same_design = interval_width(extended_formula, training, design_groups(training, split$info$design)))
+    intervals <- c(list(none = plain), lapply(widths, function(w) calibrate_interval(plain, test$m, w)))
+    do.call(rbind, lapply(names(intervals), function(name) {
+      p <- intervals[[name]]
+      data.frame(row = test$row, obs_id = test$obs_id, transaction_key = test$transaction_key, m = test$m, municipality = test$municipality,
+                 calibration = name, covered = test$price >= p$lower & test$price <= p$upper, log_width = log(p$upper / p$kriged),
+                 as.data.frame(split$info))
+    }))
+  })
+}
+
+main_splits <- Filter(function(s) s$info$design != "buffer", splits)
+interval_results <- parallel::mclapply(main_splits, run_intervals, mc.cores = if (.Platform$OS.type == "windows") 1 else matched_workers, mc.preschedule = FALSE)
+failed <- vapply(interval_results, function(r) is.null(r) || inherits(r, "try-error"), logical(1))
+if (any(failed)) stop("Failed splits: ", paste(vapply(main_splits[failed], `[[`, "", "key"), collapse = ", "))
+intervals <- bind_rows(interval_results)
+
+# `width` is the typical distance from the prediction to either end, as a factor
+extended_intervals <- bind_rows(intervals, mutate(intervals, m = "All")) %>%
+                      group_by(design, municipality_type = m, calibration) %>%
+                      summarise(n = n(), covered = 100 * mean(covered), width = exp(mean(log_width)), .groups = "drop")
+print(as.data.frame(extended_intervals), digits = 3)
+save_table(extended_intervals, "extended_intervals")

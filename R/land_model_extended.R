@@ -81,6 +81,43 @@ predict_kriged <- function(fit, new, time_cap = Inf, level = 0.95) {
 }
 
 # ------------------------------------------------------------------------------
+# Prediction intervals by municipality type
+# ------------------------------------------------------------------------------
+
+# The kriging variance has one noise level for the whole country, but prices are
+# noisier in some regions than in others. The width is therefore calibrated by
+# municipality type: lots inside the training set are held out in the same way
+# as the lots to be predicted (`group`, for example the municipality), and the
+# half-width is the `level` quantile of their absolute standardized errors.
+# Types with fewer than `min_lots` held-out lots use all types together.
+interval_width <- function(make_formula, training, group, level = 0.95, n_folds = 4, seed = 91, min_lots = 50) {
+  fold <- group_folds(training, group, n_folds, seed)
+  z <- numeric(nrow(training))
+  for (i in seq_len(n_folds)) {
+    out <- fold == i
+    p <- predict_kriged(fit_kriged(make_formula(training[!out, ]), training[!out, ]), training[out, ])
+    z[out] <- abs(standardized_error(p, training$price[out]))
+  }
+  width <- tapply(z, training$m, quantile, probs = level, names = FALSE)
+  few <- tapply(z, training$m, length)
+  width[is.na(few) | few < min_lots] <- quantile(z, level, names = FALSE)
+  width
+}
+
+# Log standard deviation behind an interval from predict_kriged() at its default
+# level, and the error of a price in units of it
+log_sd <- function(prediction) log(prediction$upper / prediction$lower) / (2 * qnorm(0.975))
+standardized_error <- function(prediction, price) log(price / prediction$kriged) / log_sd(prediction)
+
+# Intervals with the calibrated width for lots of municipality type `m`
+calibrate_interval <- function(prediction, m, width) {
+  half <- unname(width[as.character(m)]) * log_sd(prediction)
+  prediction$lower <- prediction$kriged * exp(-half)
+  prediction$upper <- prediction$kriged * exp(half)
+  prediction
+}
+
+# ------------------------------------------------------------------------------
 # Teardown sales
 # ------------------------------------------------------------------------------
 

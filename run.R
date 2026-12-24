@@ -194,6 +194,10 @@ run_paper2_overlap <- function() {
 # Extended land model and teardown sales. Not part of Paper 2: it has its own
 # output folder and cache, and fits its own fast property model.
 run_paper2_extended <- function() {
+  # Put PAPER2_OUTPUT back afterwards, so that a later Paper 2 target in the same
+  # call does not write to this folder
+  old_output <- Sys.getenv("PAPER2_OUTPUT", NA)
+  on.exit(if (is.na(old_output)) Sys.unsetenv("PAPER2_OUTPUT") else Sys.setenv(PAPER2_OUTPUT = old_output), add = TRUE)
   Sys.setenv(PAPER2_OUTPUT = Sys.getenv("PAPER2_EXTENDED_OUTPUT", "extended"))
   dir_paper2 <- file.path(root, "output", "paper2")
   dir.create(dir_paper2, recursive = TRUE, showWarnings = FALSE)
