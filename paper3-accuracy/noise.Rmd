@@ -597,6 +597,52 @@ compare <- bind_rows(lapply(names(models), function(m) {
 save_table(compare, "model_comparison")
 ```
 
+Three checks on what the models gain:
+
+- **By municipality type:** whether the gain comes where the GAM is weakest.
+- **On near-identical houses:** the limit is measured there and not extrapolated. A
+  model on the GAM's variables should stay above the limit. A model with more data
+  or earlier sales of the house may pass it.
+- **Does the error repeat?** The share of a model's squared error that the same
+  house has in both of two sales. The rest is noise and changes between the sales.
+  Models that use other sales of the house push it down by construction.
+
+```{r model checks}
+model_checks <- bind_rows(lapply(names(models), function(m) {
+  e <- sales$log_price - models[[m]]
+  if (anyNA(e)) return(NULL)
+  by_group <- tapply(abs(exp(-e) - 1) <= 0.2, sales$municipality_type, mean)
+  i <- nearest_alike$i
+  data.frame(model = m, removed_of_gam_mse = 1 - mean(e^2) / mean(sales$error^2), t(by_group), check.names = FALSE,
+             near_identical_removed = 1 - mean(e[i]^2) / mean(sales$error[i]^2),
+             near_identical_limit = 1 - mean(nearest_alike$d^2) / 2 / mean(sales$error[i]^2),
+             repeats = mean(e[pairs$row1] * e[pairs$row2]) / mean(c(e[pairs$row1], e[pairs$row2])^2))
+}))
+save_table(model_checks, "model_checks")
+```
+
+# 11. Held-out squares
+
+Whole 5 x 5 km squares held out, so no sale next door can help
+(`predictions.R squares`, `learning_curve.py squares`). The noise is the same, so
+the extra error is the value of nearby sales. The table compares both schemes.
+
+```{r squares}
+squares_files <- file.path(dir_out, c(sprintf("squares_gam_fold%d.csv", seq_len(N)), "squares_boosted.csv"))
+if (all(file.exists(squares_files))) {
+  square_gam <- bind_rows(lapply(squares_files[seq_len(N)], read.csv))
+  square_errors <- list(GAM = sales$log_price - square_gam$gam[match(seq_len(nrow(sales)), square_gam$row)],
+                        Boosted = sales$log_price - read.csv(squares_files[N + 1])$boosted)
+  random_errors <- list(GAM = sales$error, Boosted = sales$log_price - models[["boosted_gam_variables"]])
+  by_scheme <- function(errors, scheme) bind_rows(lapply(names(errors), function(m) {
+    e <- errors[[m]]
+    data.frame(held_out = scheme, model = m, t(error_measures(e)),
+               t(tapply(abs(exp(-e) - 1) <= 0.2, sales$municipality_type, mean)), check.names = FALSE)
+  }))
+  save_table(bind_rows(by_scheme(random_errors, "Single sales"), by_scheme(square_errors, "5 km squares")), "held_out_squares")
+}
+```
+
 ```{r session}
 sessionInfo()
 ```

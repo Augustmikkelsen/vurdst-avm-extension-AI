@@ -2,6 +2,10 @@
 # Out-of-fold predictions of Paper I's municipality-type GAM, used by noise.Rmd
 #
 #   Rscript paper3-accuracy/predictions.R [fold ...]
+#   Rscript paper3-accuracy/predictions.R squares [fold ...]
+#
+# With `squares`, whole 5 x 5 km squares are held out instead of single sales, so the
+# model cannot learn from sales next door. Writes squares_gam_fold<i>.csv.
 #
 # Same formula, folds and basis dimensions as Paper I, but fitted with discretised
 # covariates, like the fast property model in R/matched_experiment.R: about 20
@@ -39,20 +43,33 @@ dir.create(out, recursive = TRUE, showWarnings = FALSE)
 write.csv(dataset_property_sales_cv %>% select(-any_of(c("zoning_use_categories", "type_ordered"))),
           file.path(out, "property_sales.csv"), row.names = FALSE)
 
-folds <- as.integer(commandArgs(trailingOnly = TRUE))
+# Folds of 5 x 5 km squares, used by `squares` here and in learning_curve.py
+squares_file <- file.path(out, "square_folds.csv")
+if (!file.exists(squares_file)) {
+  square <- paste(dataset_property_sales_cv$coordinate_east %/% 5000, dataset_property_sales_cv$coordinate_north %/% 5000)
+  set.seed(1)
+  fold_of <- sample(rep_len(seq_len(N), n_distinct(square)))
+  write.csv(data.frame(row = seq_along(square), fold = fold_of[match(square, unique(square))]), squares_file, row.names = FALSE)
+}
+
+arguments <- commandArgs(trailingOnly = TRUE)
+squares <- "squares" %in% arguments
+folds <- as.integer(setdiff(arguments, "squares"))
 if (length(folds) == 0) folds <- seq_len(N)
 
 sales <- dataset_property_sales_cv %>%
   mutate(across(c(coordinate_east, coordinate_north), ~ 500 * round(.x / 500)))
+if (squares) sales$validation_set <- read.csv(squares_file)$fold
 
 for (i in folds) {
-  file <- file.path(out, sprintf("gam_link_fold%d.rds", i))
+  file <- file.path(out, sprintf(if (squares) "squares_gam_fold%d.csv" else "gam_link_fold%d.rds", i))
   if (file.exists(file)) next
   model <- bam(gam2_formula, data = filter(sales, validation_set != i),
                family = tw(link = "log"), method = "fREML", discrete = 1e6)
-  link <- as.vector(predict(model, sales, type = "link", discrete = FALSE, block.size = 10000))
-  saveRDS(link, file)
-  held_out <- sales$validation_set == i
-  error <- link[held_out] - log(sales$sales_price[held_out])
+  held_out <- which(sales$validation_set == i)
+  rows <- if (squares) held_out else seq_len(nrow(sales))
+  link <- as.vector(predict(model, sales[rows, ], type = "link", discrete = FALSE, block.size = 10000))
+  if (squares) write.csv(data.frame(row = rows, gam = link), file, row.names = FALSE) else saveRDS(link, file)
+  error <- link[match(held_out, rows)] - log(sales$sales_price[held_out])
   message("Fold ", i, ": LMAPE ", round(mean(abs(error)), 4), ", PM20 ", round(mean(abs(exp(error) - 1) <= 0.2), 4))
 }
