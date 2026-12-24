@@ -32,6 +32,12 @@ paper2-land/             Paper II: land mass appraisal
   analysis.Rmd             = Analysis_v2.Rmd
 paper3-accuracy/         Paper III: accuracy of hedonic models (work in progress)
   analysis.Rmd             setup/data + Section 5 of the original Analysis.Rmd
+paper4-property-types/   Paper IV: apartments and summer houses (plan and first tests)
+  README.md                question, design, data needed and outline
+  type_transfer.R          what one property type adds to a model of another
+  one_big_model.R          the same question with boosted trees
+  prepare_types.R          data, folds and scores shared by those two scripts
+  lot_transfer.R           carrying the land value curve to other kinds of lots
 run.R                    headless runner (Rscript run.R <targets>)
 install_packages.R       installs the CRAN packages used
 output/                  gitignored; one folder per paper (saved_files, checkpoints, cache, figures)
