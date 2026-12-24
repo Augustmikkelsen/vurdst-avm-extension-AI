@@ -60,6 +60,10 @@ the smooth terms too flexible and overstate the noise. Use disjoint halves.
 
 `data/model_dataset.rds`. Sales after 2023 would allow a longer test.
 
+Repeat the main test for apartments and summer houses (Paper IV), whose sales are
+in the unfiltered files of the Zenodo record. A rule that suits houses need not
+suit them.
+
 ## Main risk
 
 Dampening changes also slows the correction of true errors. The paper must show

@@ -44,6 +44,10 @@ preferable is a trade-off, not something the data can settle alone.
 
 `data/model_dataset.rds`. Lot sales in the capital are few.
 
+Repeat the main test for apartments and summer houses (Paper IV), whose sales are
+in the unfiltered files of the Zenodo record. A rule that suits houses need not
+suit them.
+
 ## Main risk
 
 A home valued above its price may simply have sold cheaply. Step 6 decides
