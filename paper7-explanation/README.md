@@ -17,6 +17,9 @@ the owner on one page: named sales, visible adjustments, one result?
   not enough for a paper.
 - Sijp (2026) finds that an additive model matches the assessor's boosted trees in
   Cook County (read in part only). The paper must say what it adds to that.
+- The British Valuation Office Agency values Welsh homes with a transparent
+  regression, corrected with the residuals of the five most similar sales. Such a
+  correction is thus already in official use for houses, and land is the open part.
 - Poursabzi-Sangdeh et al. (2021) find that people who see how a model works can be
   worse at correcting its large errors. Being able to follow a value is not the
   same as being able to correct it.

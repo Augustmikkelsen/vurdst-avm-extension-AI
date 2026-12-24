@@ -45,7 +45,7 @@ output/                  gitignored; one folder per paper (saved_files, checkpoi
 Paper IV (apartments and summer houses) is planned. Its sales are not in
 `data/model_dataset.rds`, but the unfiltered files in the Zenodo record hold them.
 The outlines state questions and designs, without results. Suggested order of
-writing: III, VI, IV, V, VII, IX, VIII.
+writing: III, VI, IV, V, IX, VII, VIII.
 
 The old Paper II section (Section 4 of `Analysis.Rmd`) is not carried over. It
 is still in the initial commit of this repository and in the original repo.
