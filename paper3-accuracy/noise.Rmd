@@ -418,6 +418,32 @@ register_limit <- cbind(municipality_type = rownames(register_limit), register_l
 save_table(register_limit, "register_limit")
 ```
 
+Three answers to how much of the GAM's squared error a better model on the same
+variables could remove, given unlimited data:
+
+- **All sales:** the neighbour estimate above, which extrapolates most.
+- **Near-identical houses:** the sales that have such a neighbour, no extrapolation.
+- **Learning curve:** boosted trees trained on growing samples and extrapolated
+  (`learning_curve.py`). This is the limit for that kind of model. The last row is
+  what it reaches with the sales there are.
+
+```{r missed}
+missed <- data.frame(
+  estimate = c("All sales, neighbours", "Near-identical houses only"),
+  share_of_gam_mse = c(1 - (register_limit$RMSLE_limit[1] / register_limit$RMSLE_gam[1])^2,
+                       1 - mean(nearest_alike$d^2) / 2 / mean(sales$error[nearest_alike$i]^2)))
+curve_file <- file.path(dir_out, "learning_curve_limit.csv")
+if (file.exists(curve_file)) {
+  curve_limit <- read.csv(curve_file) %>% filter(measure == "MSE", fold == "all")
+  curve <- read.csv(file.path(dir_out, "learning_curve.csv"))
+  full <- curve %>% group_by(fold) %>% slice_max(n, n = 1) %>% ungroup()
+  gam_mse <- mean(sales$error^2)
+  missed <- rbind(missed, data.frame(estimate = c("Learning curve, unlimited sales", "Boosted trees, all sales available"),
+                                     share_of_gam_mse = 1 - c(curve_limit$limit, mean(full$MSE)) / gam_mse))
+}
+save_table(missed, "missed_by_gam")
+```
+
 # 7. What the GAM's error consists of
 
 The squared error is split at the two limits:
@@ -522,14 +548,17 @@ save_table(data.frame(measure = colnames(scores), t(scores), completeness), "com
 
 If the GAM's error on a house repeats itself, the last price of the house says
 something about its value now. The slope is estimated on three folds of houses and
-applied to the fourth.
+applied to the fourth. The error at the first sale is taken from the GAM that did
+not see the second sale, so the price being predicted has not leaked into it.
 
 ```{r previous sale}
 house_fold <- as.integer(factor(pairs$id)) %% N + 1
+known <- data.frame(error2 = pairs$error2, gap = pairs$gap,
+                    error1 = sales$log_price[pairs$row1] - link[cbind(pairs$row1, sales$validation_set[pairs$row2])])
 corrected <- numeric(nrow(pairs))
 for (i in seq_len(N)) {
-  f <- lm(error2 ~ error1 * gap, data = pairs[house_fold != i, ])
-  corrected[house_fold == i] <- pairs$error2[house_fold == i] - predict(f, pairs[house_fold == i, ])
+  f <- lm(error2 ~ error1 * gap, data = known[house_fold != i, ])
+  corrected[house_fold == i] <- pairs$error2[house_fold == i] - predict(f, known[house_fold == i, ])
 }
 save_table(data.frame(prediction = c("GAM", "GAM and previous sale"),
                       rbind(error_measures(pairs$error2), error_measures(corrected))), "previous_sale")

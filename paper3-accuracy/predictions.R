@@ -12,6 +12,7 @@
 #
 # Writes output/paper3/saved_files/gam_link_fold<i>.rds: the log prediction of
 # fold model i for every property sale, in the row order of dataset_property_sales_cv.
+# Also writes property_sales.csv, the same sales for learning_curve.py.
 # ------------------------------------------------------------------------------
 
 suppressMessages({library(dplyr); library(tidyr); library(tibble); library(lubridate); library(mgcv)})
@@ -33,6 +34,10 @@ gam2_formula <- make_gam2_formula(k_spatial, k_other, reference_values)
 
 out <- file.path(paper_output_dir("paper3"), "saved_files")
 dir.create(out, recursive = TRUE, showWarnings = FALSE)
+
+# Data for learning_curve.py
+write.csv(dataset_property_sales_cv %>% select(-any_of(c("zoning_use_categories", "type_ordered"))),
+          file.path(out, "property_sales.csv"), row.names = FALSE)
 
 folds <- as.integer(commandArgs(trailingOnly = TRUE))
 if (length(folds) == 0) folds <- seq_len(N)
