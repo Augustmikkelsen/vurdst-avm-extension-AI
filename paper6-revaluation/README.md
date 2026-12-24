@@ -37,8 +37,11 @@ would cost in accuracy, is an open question for any mass appraisal.
 - How stable individual predictions are: Riley & Collins (2023), in medicine.
 - Stability of updated pricing models in insurance: Côté & Côté
   (arXiv 2611.17308).
+- Averaging land values over years is existing tax practice in Vancouver, New South
+  Wales, Queensland and Canberra. The theory goes back to Quan & Quigley (1991)
+  and Lang & Nakamura (1991).
 - No split of valuation changes into market and estimation noise found, and no
-  test of averaging rounds (search of December 2026).
+  test on later sales of averaging rounds (search of December 2026).
 
 ## Design
 
@@ -50,7 +53,7 @@ would cost in accuracy, is an open question for any mass appraisal.
 3. Compare four rules on later sales that no model has seen: old value indexed,
    new value, average of old and new, one model on both periods. Report accuracy
    and how many homes move.
-4. Vary the index (national, regional, municipal) and the time between rounds.
+4. Vary the weight on the new value and the index (national, regional, municipal) and the time between rounds.
 5. Repeat with at least three model types, because the noise share depends on
    the model.
 

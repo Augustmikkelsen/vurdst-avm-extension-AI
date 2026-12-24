@@ -17,6 +17,9 @@ the owner on one page: named sales, visible adjustments, one result?
   not enough for a paper.
 - Sijp (2026) finds that an additive model matches the assessor's boosted trees in
   Cook County (read in part only). The paper must say what it adds to that.
+- Poursabzi-Sangdeh et al. (2021) find that people who see how a model works can be
+  worse at correcting its large errors. Being able to follow a value is not the
+  same as being able to correct it.
 - Knebelmann, Pouliquen & Sarr (IFS WP 26/34) study the acceptance of
   algorithmic valuation in Dakar.
 
