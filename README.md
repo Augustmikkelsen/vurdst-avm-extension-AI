@@ -38,12 +38,13 @@ paper4-property-types/   Paper IV: apartments and summer houses (plan and first 
   real_types.R             one big model against separate ones, by property type
   local_sales.R            how many local sales a property type needs of its own
   additive_types.R         additive models that borrow location values from houses
-  prepare_real.R           data, trees and scores shared by real_types.R and local_sales.R
+  repeat_sales.R           resales as a yardstick for accuracy, by property type
+  prepare_real.R           data, trees and scores for real_types.R, local_sales.R and repeat_sales.R
   type_effects.R           location, size and age effects compared between types
   summer_lots.R            Paper II's matched experiment for summer house lots
   type_transfer.R          what one property type adds to a model of another
   one_big_model.R          the same question with boosted trees
-  prepare_types.R          data, folds and scores shared by those two scripts
+  prepare_types.R          data, folds and scores shared by the two scripts above
   lot_transfer.R           carrying the land value curve to other kinds of lots
 run.R                    headless runner (Rscript run.R <targets>)
 install_packages.R       installs the CRAN packages used

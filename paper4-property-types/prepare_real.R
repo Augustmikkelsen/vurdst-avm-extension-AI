@@ -1,6 +1,6 @@
 # ------------------------------------------------------------------------------
-# Paper 4: data, folds, boosted trees and scores shared by real_types.R and
-# local_sales.R. Sourced by them, not run by itself.
+# Paper 4: data, folds, boosted trees and scores shared by real_types.R,
+# local_sales.R and repeat_sales.R. Sourced by them, not run by itself.
 # ------------------------------------------------------------------------------
 
 suppressPackageStartupMessages({

@@ -1,7 +1,7 @@
 # ------------------------------------------------------------------------------
 # Paper 4: borrowing location values in an additive model
 #
-#   Rscript paper4-property-types/additive_types.R [--target="Apartment"] [--cores=2] [--quick]
+#   Rscript paper4-property-types/additive_types.R [--target="Apartment"] [--cores=2] [--fine-only] [--quick]
 #
 # Run build_types.R first. The target is Apartment or Summer house. Every model
 # is additive in logs, as in Papers 1 and 2:
@@ -19,6 +19,10 @@
 # They are compared with few or many sales of the target type known, and with none
 # in the municipality. Test sales are never at an address used for training.
 #
+# Last, with all sales known: how close does an additive model of the type alone get
+# to boosted trees with a finer map, effects that differ between kinds of
+# municipality, and the average residual of nearby sales added?
+#
 # Tables are written to output/paper4/real/<target>/ (not tracked).
 # ------------------------------------------------------------------------------
 
@@ -28,6 +32,7 @@ suppressPackageStartupMessages({
   library(tibble)
   library(purrr)
   library(mgcv)
+  library(nabor)
 })
 
 source(here::here("R", "paths.R"))
@@ -55,7 +60,7 @@ if (quick) {
   set.seed(1)
   sales <- slice_sample(sales, n = 40000)
 }
-sales <- sales %>% mutate(row = row_number(), log_price = log(sales_price), address = paste(coordinate_east, coordinate_north))
+sales <- sales %>% mutate(row = row_number(), east = coordinate_east, north = coordinate_north, log_price = log(sales_price), address = paste(coordinate_east, coordinate_north))
 set.seed(123)
 sales <- sales %>%
   left_join(sales %>% distinct(address) %>% mutate(fold = sample(rep(seq_len(N), length.out = n()))), by = "address") %>%
@@ -109,10 +114,6 @@ house_value <- function(train) {
   at <- all_target %>% distinct(address, .keep_all = TRUE) %>% select(address, coordinate_east, coordinate_north, all_of(location_terms))
   at %>% transmute(address, house_value = log_value(fit(house_terms, train), bind_cols(at, standard)))
 }
-log_step("House model on ", nrow(houses), " sales")
-values <- house_value(houses)
-all_target <- all_target %>% left_join(values, by = "address")
-
 compare <- function(train, test) {
   joint <- bind_rows(houses, train)
   k_own <- min(300, max(20, floor(nrow(train) / 15)))
@@ -152,19 +153,54 @@ run_parallel <- function(x, f) {
 
 train <- all_target %>% filter(fold != 1)
 test <- all_target %>% filter(fold == 1)
-sizes <- if (quick) 1000 else c(200, 1000, 5000, 20000)
-sizes <- c(sizes[sizes < 0.9 * nrow(train)], nrow(train))
-jobs <- c(map(sizes, ~ list(known = .x)), map(seq_len(if (quick) 1 else N), ~ list(fold = .x)))
-predictions <- run_parallel(rev(jobs), function(job) {
-  if (is.null(job$known)) {
-    log_step("Municipality fold ", job$fold)
-    return(compare(filter(all_target, municipality_fold != job$fold), filter(all_target, municipality_fold == job$fold)) %>% mutate(known = 0))
-  }
-  log_step("Target sales known: ", job$known)
-  set.seed(1001)
-  compare(slice_sample(train, n = job$known), test) %>% mutate(known = job$known)
-})
-# known = 0 marks the test with none in the municipality
-write_table(predictions %>% group_by(known, model) %>% reframe(score(log_price, log_prediction)), "additive")
-write_table(predictions %>% group_by(known) %>% group_modify(~ gains(.x)) %>% ungroup(), "additive_gain")
+
+if (!"--fine-only" %in% args) {
+  log_step("House model on ", nrow(houses), " sales")
+  values <- house_value(houses)
+  train <- train %>% left_join(values, by = "address")
+  test <- test %>% left_join(values, by = "address")
+  all_target <- all_target %>% left_join(values, by = "address")
+  sizes <- if (quick) 1000 else c(200, 1000, 5000, 20000)
+  sizes <- c(sizes[sizes < 0.9 * nrow(train)], nrow(train))
+  jobs <- c(map(sizes, ~ list(known = .x)), map(seq_len(if (quick) 1 else N), ~ list(fold = .x)))
+  predictions <- run_parallel(rev(jobs), function(job) {
+    if (is.null(job$known)) {
+      log_step("Municipality fold ", job$fold)
+      return(compare(filter(all_target, municipality_fold != job$fold), filter(all_target, municipality_fold == job$fold)) %>% mutate(known = 0))
+    }
+    log_step("Target sales known: ", job$known)
+    set.seed(1001)
+    compare(slice_sample(train, n = job$known), test) %>% mutate(known = job$known)
+  })
+  # known = 0 marks the test with none in the municipality
+  write_table(predictions %>% group_by(known, model) %>% reframe(score(log_price, log_prediction)), "additive")
+  write_table(predictions %>% group_by(known) %>% group_modify(~ gains(.x)) %>% ungroup(), "additive_gain")
+}
+
+# A finer map, effects by kind of municipality, and nearby sales. The number of
+# neighbours and the distance over which their weight falls are chosen on fold 2.
+fine_terms <- function(data) {
+  by_place <- if (target_name == "Apartment") c("municipality_type", sprintf("s(%s, by = municipality_type, k = 8)", c("sales_date_numeric", "living_space", "year_built")))
+  c(own_terms(data, map = FALSE), map_term(if (quick) 200 else 1500), by_place)
+}
+nearby <- function(model, from, to, neighbours, distance) {
+  at <- function(data) as.matrix(data[c("east", "north")])
+  near <- knn(at(from), at(to), neighbours)
+  weight <- exp(-near$nn.dists / distance)
+  residual <- from$log_price - log_value(model, from)
+  rowSums(matrix(residual[near$nn.idx], nrow(to)) * weight) / (rowSums(weight) + 1)
+}
+log_step("Finer map and nearby sales")
+inner <- fit(fine_terms(filter(train, fold != 2)), filter(train, fold != 2))
+tuning <- expand_grid(neighbours = c(5, 15, 40), distance = c(50, 200, 500)) %>%
+  mutate(error = map2_dbl(neighbours, distance, function(k, h) {
+    held <- filter(train, fold == 2)
+    mean(abs(held$log_price - log_value(inner, held) - nearby(inner, filter(train, fold != 2), held, k, h)))
+  }))
+best <- slice_min(tuning, error, n = 1, with_ties = FALSE)
+final <- fit(fine_terms(train), train)
+fine_value <- log_value(final, test)
+write_table(bind_rows(score(test$log_price, fine_value) %>% mutate(model = "Finer map", .before = 1),
+                      score(test$log_price, fine_value + nearby(final, train, test, best$neighbours, best$distance)) %>%
+                        mutate(model = "Finer map and nearby sales", neighbours = best$neighbours, distance = best$distance, .before = 1)), "additive_fine")
 log_step("Done. Tables are in ", dir_out)

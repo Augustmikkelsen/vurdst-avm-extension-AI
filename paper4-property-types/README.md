@@ -109,7 +109,8 @@ With the real types:
 | R3 | One location index? Correlation between the types' location values, with a check of how reliable they are. Effects of size and age by type | `type_effects.R` |
 | R4 | Paper 2's matched experiment for summer house lots: the same lot model with no house price, the price of a standard summer house, and that of a standard ordinary house | `summer_lots.R` |
 | R5 | How many sales in the municipality itself does a type need? 0, 25, 100, 400 or all of them known, for a model of its own, the same with the other types' value as one more variable, and one big model | `local_sales.R` |
-| R6 | Additive models: location from the type's own sales, from the value of a standard house, from a common map, or from a common map with penalised departures | `additive_types.R` |
+| R6 | Additive models: location from the type's own sales, from the value of a standard house, from a common map, or from a common map with penalised departures. Then a finer map and nearby sales, against the trees | `additive_types.R` |
+| R7 | How accurate can values be? For homes sold twice, one big model against the earlier price carried forward | `repeat_sales.R` |
 
 With groups of houses in place of a scarce type (semi-detached houses, small
 houses by the coast, small homes in cities). They show how sharing works in an
@@ -164,6 +165,7 @@ Rscript paper4-property-types/build_types.R
 Rscript paper4-property-types/real_types.R --target="Apartment"      # xgboost; also "Summer house" and "House"
 Rscript paper4-property-types/local_sales.R --target="Apartment"     # xgboost; same targets
 Rscript paper4-property-types/additive_types.R --target="Apartment"  # also "Summer house"
+Rscript paper4-property-types/repeat_sales.R                        # xgboost
 Rscript paper4-property-types/type_effects.R
 Rscript paper4-property-types/summer_lots.R
 
@@ -177,6 +179,6 @@ Rscript paper4-property-types/lot_transfer.R           # after semi_detached
 
 The models are fitted side by side on `--cores=4`, which needs about 15 GB of
 memory; use fewer cores on a smaller machine. `type_transfer.R` took about 11 minutes for
-semi-detached houses and 5 for the other groups, `real_types.R` about half an hour a type.
+semi-detached houses and 5 for the other groups, `real_types.R` up to an hour a type.
 `--quick` uses 30,000 sales for a check in about a minute. Set
 `OPENBLAS_NUM_THREADS=1` if R uses OpenBLAS, because the fits already run in parallel.
