@@ -36,6 +36,9 @@ paper4-property-types/   Paper IV: apartments and summer houses (plan and first 
   README.md                question, design, data needed and outline
   build_types.R            sales of apartments, summer houses and summer house lots
   real_types.R             one big model against separate ones, by property type
+  local_sales.R            how many local sales a property type needs of its own
+  additive_types.R         additive models that borrow location values from houses
+  prepare_real.R           data, trees and scores shared by real_types.R and local_sales.R
   type_effects.R           location, size and age effects compared between types
   summer_lots.R            Paper II's matched experiment for summer house lots
   type_transfer.R          what one property type adds to a model of another

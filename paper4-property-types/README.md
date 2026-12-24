@@ -50,8 +50,10 @@ The paper asks three questions.
 | Topic | Source | Point |
 |---|---|---|
 | One model or several | Schulz & Wersing (2021), *J. Property Research* 38(2) | Aberdeen. For splines, training on all types or on each type gives nearly the same accuracy for flats and detached houses. Tested with plenty of sales of every type, not under scarcity |
+| Separate models in official use | Statistics Norway (2026), [Notater 2026/48](https://www.ssb.no/priser-og-prisindekser/boligpriser-og-boligprisindekser/artikler/modell-for-beregning-av-boligformue2026/_/attachment/inline/124f9cb6-8184-4b5b-b2ae-961e4fb39da8:a77221a8433a05d768605e336a91af28b3245c45/NOT2026-48.pdf) | Values for the wealth tax. A separate regression for each dwelling type and area, 1,302 in all, on 899,128 sales. In ten-fold cross-validation 88.7% of flats, 87.3% of small houses and 68.8% of detached houses are within 20% of the price. The note does not say how the folds are drawn, and reports no test of a joint model |
 | Segmentation | Goodman & Thibodeau (2003), *J. Housing Economics* 12(3), [text](https://allengoodman.wayne.edu/Research/PUBS/Seg_pred.pdf) | Dallas, single-family homes only. Separate models for submarkets predict better than one pooled model, and how the submarkets are drawn matters little. Segments are places, not property types |
 | Sharing across districts | Zhang et al. (2021), KDD, [arXiv 2107.05180](https://arxiv.org/abs/2107.05180) | Multi-task network with one output layer per district |
+| Transfer to new places | Kmen, Navratil & Giannopoulos (2026), *Transactions in GIS* 30(1), [record](https://repositum.tuwien.at/handle/20.500.12708/227052) | New flats in Vienna, valued in areas and a city the model has not seen. Transfer between places, for one property type (abstract only) |
 | Land under flats | Diewert & Shimizu (2016), *Regional Science and Urban Economics* 60 | Tokyo. Site area split between units by a mix of equal shares and floor area. Structure value from a building cost index. The land price rises with the floor |
 | One curve per type | Peltola & Korpela (2022), FIG Congress, [paper](https://fig.net/resources/proceedings/fig_proceedings/fig2022/papers/ts02d/TS02D_peltola_korpela_11540.pdf) | Finland, for taxation. Logs of land prices on logs of dwelling prices across areas, with separate relations for flats to multi-family lots, houses to house lots and holiday homes to holiday home lots. Only the first is shown: elasticity 1.48 in Helsinki, usually 1.7 to 3 elsewhere, per m2 of permitted floor area. No test on held-out sales reported. *The closest precedent* |
 | Land under flats as a residual | Amsterdam, [policy rules for ground leases 2024](https://zoek.officielebekendmakingen.nl/gmb-2023-564551.pdf) | Land share is assessed value less rebuilding cost, over assessed value, averaged by street and separately for single- and multi-family homes, and held between 5% and 49% |
@@ -61,7 +63,7 @@ The paper asks three questions.
 | Danish summer houses | Hjalager et al. (2022), *Land Use Policy* 118; Hjalager et al. (2023), [doi 10.1007/s10901-023-10047-9](https://doi.org/10.1007/s10901-023-10047-9) | About 183,000 second homes in 2020 and register trades since 1992. Descriptive, with no valuation model |
 
 **Gap.** We found no study that varies the scarcity of one property type and
-measures what the other types add, and none that tests a transfer from house
+measures what the other types add (transfer studies move between places), and none that tests a transfer from house
 lots to apartment land on held-out sales of such land. Neither a national model
 for holiday homes nor a land value curve per property type is new. Several entries were read through an automated
 reader. Check them against the originals before citing.
@@ -103,9 +105,11 @@ With the real types:
 | # | Test | Script |
 |---|---|---|
 | R1 | Accuracy for apartments, summer houses and houses with 200 up to all of their sales known: a model of their own, a model of the other types, and one big model | `real_types.R` |
-| R2 | The same with no sales of the type in the municipality | `real_types.R` |
+| R2 | The same with no sales of the type in the municipality, over five ways of splitting the municipalities | `real_types.R` |
 | R3 | One location index? Correlation between the types' location values, with a check of how reliable they are. Effects of size and age by type | `type_effects.R` |
 | R4 | Paper 2's matched experiment for summer house lots: the same lot model with no house price, the price of a standard summer house, and that of a standard ordinary house | `summer_lots.R` |
+| R5 | How many sales in the municipality itself does a type need? 0, 25, 100, 400 or all of them known, for a model of its own, the same with the other types' value as one more variable, and one big model | `local_sales.R` |
+| R6 | Additive models: location from the type's own sales, from the value of a standard house, from a common map, or from a common map with penalised departures | `additive_types.R` |
 
 With groups of houses in place of a scarce type (semi-detached houses, small
 houses by the coast, small homes in cities). They show how sharing works in an
@@ -121,9 +125,8 @@ Still to do:
 
 | # | Test | Needs |
 |---|---|---|
-| N1 | Additive joint models with the real types and a location surface for each | nothing new |
-| N2 | Land under apartments against site prices per m2 of permitted floor area, with the developer's costs modelled | D3, D4 |
-| N3 | Neighbouring flats and houses: land value per m2 on both sides of a plan boundary | D5 |
+| N1 | Land under apartments against site prices per m2 of permitted floor area, with the developer's costs modelled | D3, D4 |
+| N2 | Neighbouring flats and houses: land value per m2 on both sides of a plan boundary | D5 |
 
 ## 6. Data to obtain
 
@@ -137,7 +140,7 @@ Still to do:
 | D6 | Average prices per m2 for houses, flats and summer houses by area and quarter | Price, number of sales | Statistics Denmark and Finans Danmark. A check of R3 at area level |
 | D7 | Published land values of flats and summer houses | Standardised value, land value, year | Individual decisions and the public valuation site. For describing the rule, not for training |
 
-The number of clean sales in D3 decides whether N2 becomes a test or a case study.
+The number of clean sales in D3 decides whether N1 becomes a test or a case study.
 
 ## 7. Outline
 
@@ -159,6 +162,8 @@ If site sales prove too few, part (c) becomes a paper of its own.
 # 16 GB of memory to read (see the note in the script)
 Rscript paper4-property-types/build_types.R
 Rscript paper4-property-types/real_types.R --target="Apartment"      # xgboost; also "Summer house" and "House"
+Rscript paper4-property-types/local_sales.R --target="Apartment"     # xgboost; same targets
+Rscript paper4-property-types/additive_types.R --target="Apartment"  # also "Summer house"
 Rscript paper4-property-types/type_effects.R
 Rscript paper4-property-types/summer_lots.R
 
