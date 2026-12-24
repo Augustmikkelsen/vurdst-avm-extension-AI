@@ -72,15 +72,28 @@ train_rows <- target_rows[sales$fold[target_rows] != 1]
 test_rows <- target_rows[sales$fold[target_rows] == 1]
 sizes <- if (quick) 200 else c(200, 500, 1000, 2000, 3500, 5000, 10000)
 sizes <- c(sizes[sizes < 0.9 * length(train_rows)], length(train_rows))
-learning <- map_dfr(sizes, function(known) {
+predictions <- map_dfr(sizes, function(known) {
   map_dfr(seq_len(if (known < length(train_rows) && !quick) 3 else 1), function(draw) {
     log_step("Target sales known: ", known, ", draw ", draw)
     set.seed(1000 + draw)
     compare_trees(tibble(r = train_rows) %>% slice_sample(n = known) %>% pull(r), test_rows, source_trees) %>%
-      group_by(model) %>% reframe(score(log_price, log_prediction)) %>% mutate(known = known, draw = draw, .before = 1)
+      mutate(known = known, draw = draw, .before = 1)
   })
 })
-write_table(learning, "trees_learning_curve")
+write_table(predictions %>% group_by(known, draw, model) %>% reframe(score(log_price, log_prediction)), "trees_learning_curve")
+
+# Gain of the joint trees over the own trees in points within 20%, with an
+# interval from resampling whole municipalities
+hits <- predictions %>%
+  mutate(hit = 100 * (abs(exp(log_prediction - log_price) - 1) <= 0.2), municipality = sales$municipality[row]) %>%
+  select(known, draw, row, municipality, model, hit) %>% pivot_wider(names_from = model, values_from = hit) %>%
+  group_by(known, municipality) %>% summarise(gain = sum(`Joint trees` - `Own trees`), n = n(), .groups = "drop")
+set.seed(42)
+gain <- hits %>% group_by(known) %>% group_modify(function(d, key) {
+  b <- replicate(2000, { i <- sample(nrow(d), replace = TRUE); sum(d$gain[i]) / sum(d$n[i]) })
+  tibble(gain = sum(d$gain) / sum(d$n), low = quantile(b, 0.025), high = quantile(b, 0.975))
+}) %>% ungroup()
+write_table(gain, "trees_gain")
 
 # 2. No sales of the target type in the municipality
 spatial <- map_dfr(seq_len(N), function(f) {
