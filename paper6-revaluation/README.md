@@ -1,6 +1,14 @@
 # Paper VI: Fresh, indexed or averaged? (outline)
 
-**Status:** outline. No analysis yet.
+**Status:** outline, plus a first script. `averaging.R` runs step 3 of the design
+for houses with a simplified version of Paper I's model:
+
+```bash
+Rscript paper6-revaluation/averaging.R            # about 4 minutes on 4 cores
+Rscript paper6-revaluation/averaging.R Capital    # one municipality type
+```
+
+Results go to `output/paper6/` and are not tracked.
 
 ## Question
 
