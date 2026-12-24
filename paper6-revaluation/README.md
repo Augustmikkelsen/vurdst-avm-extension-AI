@@ -33,6 +33,7 @@ would cost in accuracy, is an open question for any mass appraisal.
   recommend local indexing between valuations.
 - How much values jump when house models are refitted each quarter: Mayer,
   Bourassa, Hoesli & Scognamiglio (2019), Switzerland. The closest study found.
+  Their measure mixes market change with change in the model.
 - How stable individual predictions are: Riley & Collins (2023), in medicine.
 - Stability of updated pricing models in insurance: Côté & Côté
   (arXiv 2611.17308).

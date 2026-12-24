@@ -16,8 +16,10 @@ in the prices is removed? Can unequal treatment be told apart from imprecision?
   Bowman (2008), three US areas.
 - Noise in prices creates apparent regressivity: Kochin & Parks (1982), Clapp
   (1990), McMillen & Singh (2022), Amornsiripanitch (2022).
-- No study found of a national land tax base tested against lot sales with the
-  noise removed (search of December 2026).
+- Land assessments against lot sales are routine in US ratio studies, for example
+  Idaho's for 2024 values (published June 2025). The comparison itself is not new.
+- What we have not found (December 2026) is a national study outside the US that
+  removes the noise in prices and shows who pays.
 
 ## Design
 
