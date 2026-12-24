@@ -25,6 +25,9 @@ little, and a rule that dampens them could cost no accuracy.
 ## What exists
 
 - How often to revalue: Kim & Hou (2025), Virginia and New York.
+- How much values jump when house models are refitted each quarter: Mayer,
+  Bourassa, Hoesli & Scognamiglio (2019), Switzerland. The closest study found.
+- How stable individual predictions are: Riley & Collins (2023), in medicine.
 - Stability of updated pricing models in insurance: Côté & Côté
   (arXiv 2611.17308).
 - No split of valuation changes into market and estimation noise found, and no
