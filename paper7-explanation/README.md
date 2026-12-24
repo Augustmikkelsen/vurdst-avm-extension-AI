@@ -2,6 +2,9 @@
 
 **Status:** outline. No analysis yet.
 
+**Scope:** our own models on the published dataset. Nothing here describes or
+assesses the official valuations.
+
 ## Question
 
 How close can a valuation come to the best model if every step can be shown to
@@ -36,9 +39,6 @@ the owner on one page: named sales, visible adjustments, one result?
    Give the flexible model the same variables as well as more, so that the cost
    of a simple form is not mixed up with missing information.
 4. Vary the length of the explanation: the number of sales and of adjustments.
-
-The exact weights of an additive model on past sales are too spread out to serve
-as an explanation, so they are not pursued.
 
 ## Data
 

@@ -2,6 +2,9 @@
 
 **Status:** outline. No analysis yet.
 
+**Scope:** our own models on the published dataset. Nothing here describes or
+assesses the official valuations.
+
 ## Question
 
 What is land worth where almost no empty land is sold, and is a building worth

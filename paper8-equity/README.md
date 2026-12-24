@@ -2,6 +2,9 @@
 
 **Status:** outline. No analysis yet.
 
+**Scope:** our own models on the published dataset. Nothing here describes or
+assesses the official valuations.
+
 ## Question
 
 Are cheap and expensive lots valued at the same share of their price once noise
@@ -31,8 +34,8 @@ in the prices is removed? Can unequal treatment be told apart from imprecision?
 
 ## Data
 
-`data/model_dataset.rds`. About 430 lots were sold exactly twice. Official
-assessments would be needed to say anything about the actual system.
+`data/model_dataset.rds`. About 430 lots were sold exactly twice. The
+results cannot say anything about the actual tax.
 
 ## Main risk
 

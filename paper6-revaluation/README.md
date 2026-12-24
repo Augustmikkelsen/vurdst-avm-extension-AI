@@ -10,6 +10,9 @@ Rscript paper6-revaluation/averaging.R Capital    # one municipality type
 
 Results go to `output/paper6/` and are not tracked.
 
+**Scope:** our own models on the published dataset. Nothing here describes or
+assesses the official valuations.
+
 ## Question
 
 When a home gets a new value relative to its neighbours, how much is the market
@@ -18,9 +21,9 @@ better than an indexed old one, or than an average of the two?
 
 ## Why it matters
 
-Each new round moves homes relative to each other. If much of that movement
-comes from which sales happened to be in the data, owners see changes that mean
-little, and a rule that dampens them could cost no accuracy.
+Refitting a model moves homes relative to each other, partly because of which
+sales happened to be in the data. How large that part is, and what dampening it
+would cost in accuracy, is an open question for any mass appraisal.
 
 ## What exists
 

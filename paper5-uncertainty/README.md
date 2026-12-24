@@ -2,17 +2,19 @@
 
 **Status:** outline. No analysis yet.
 
+**Scope:** our own models on the published dataset. Nothing here describes or
+assesses the official valuations.
+
 ## Question
 
-How sure is each valuation, and do uniform safety margins protect all owners
-equally?
+How sure is a modelled valuation, and how do uniform and varying safety margins
+compare in a property tax?
 
 ## Why it matters
 
-The Danish tax base is 80% of the assessed value, and an appeal changes a value
-only if the change exceeds 20%. Both rules are the same for every home. The
-accuracy of a model is not: Paper I finds large differences between the capital
-and rural areas.
+Tax systems often allow for error in valuations with one margin for every home,
+while the accuracy of a model can vary between homes and areas. Which rule is
+preferable is a trade-off, not something the data can settle alone.
 
 ## What exists
 
