@@ -39,8 +39,9 @@ paper4-property-types/   Paper IV: apartments and summer houses (plan and first 
   local_sales.R            how many local sales a property type needs of its own
   additive_types.R         additive models that borrow location values from houses
   forward.R                each year's sales valued with earlier sales only
+  scarce_places.R          the gain by how many sales a municipality has
   repeat_sales.R           resales as a yardstick for accuracy, by property type
-  prepare_real.R           data, trees and scores for real_types.R, local_sales.R, forward.R and repeat_sales.R
+  prepare_real.R           data, trees and scores for real_types.R, local_sales.R, forward.R, scarce_places.R and repeat_sales.R
   type_effects.R           location, size and age effects compared between types
   summer_lots.R            Paper II's matched experiment for summer house lots
   type_transfer.R          what one property type adds to a model of another

@@ -1,6 +1,7 @@
 # ------------------------------------------------------------------------------
 # Paper 4: data, folds, boosted trees and scores shared by real_types.R,
-# local_sales.R, forward.R and repeat_sales.R. Sourced by them, not run by itself.
+# local_sales.R, forward.R, scarce_places.R and repeat_sales.R.
+# Sourced by them, not run by itself.
 # ------------------------------------------------------------------------------
 
 suppressPackageStartupMessages({
@@ -38,11 +39,12 @@ X <- cbind(sales %>% select(coordinate_east:forest_size, living_space, number_of
            model.matrix(~ municipality_type + roof_type + wall_type + heating_type + type, sales)[, -1])
 y <- sales$log_price
 
-# The number of trees is chosen on a tenth of the addresses in the training data
-fit_trees <- function(rows, X = get("X", globalenv())) {
+# The number of trees is chosen on a tenth of the addresses in the training data,
+# or on a tenth of its municipalities
+fit_trees <- function(rows, X = get("X", globalenv()), unit = "address") {
   set.seed(1)
-  addresses <- unique(sales$address[rows])
-  held <- sales$address[rows] %in% sample(addresses, ceiling(length(addresses) / 10))
+  units <- unique(as.character(sales[[unit]][rows]))
+  held <- as.character(sales[[unit]][rows]) %in% sample(units, ceiling(length(units) / 10))
   matrix_for <- function(r) xgb.DMatrix(X[r, , drop = FALSE], label = y[r])
   model <- xgb.train(params = list(objective = "reg:squarederror", eta = 0.1, max_depth = if (length(rows) < 5000) 4 else 9,
                                    min_child_weight = 10, subsample = 0.8, colsample_bytree = 0.6, tree_method = "hist", nthread = threads),

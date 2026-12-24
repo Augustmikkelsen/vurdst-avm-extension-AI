@@ -112,6 +112,7 @@ With the real types:
 | R6 | Additive models: location from the type's own sales, from the value of a standard house, from a common map, or from a common map with penalised departures. Then a finer map and nearby sales, against the trees | `additive_types.R` |
 | R7 | How accurate can values be? For homes sold twice, one big model against the earlier price carried forward | `repeat_sales.R` |
 | R8 | Each year's sales valued with earlier sales only, with and without local sales of the type | `forward.R` |
+| R9 | The gain by how many sales a municipality really has, and with the number of trees chosen on whole municipalities | `scarce_places.R` |
 
 With groups of houses in place of a scarce type (semi-detached houses, small
 houses by the coast, small homes in cities). They show how sharing works in an
@@ -167,6 +168,7 @@ Rscript paper4-property-types/real_types.R --target="Apartment"      # xgboost; 
 Rscript paper4-property-types/local_sales.R --target="Apartment"     # xgboost; same targets
 Rscript paper4-property-types/additive_types.R --target="Apartment"  # also "Summer house"
 Rscript paper4-property-types/forward.R --target="Apartment"         # xgboost; same targets
+Rscript paper4-property-types/scarce_places.R --target="Apartment"   # xgboost; same targets
 Rscript paper4-property-types/repeat_sales.R                        # xgboost
 Rscript paper4-property-types/type_effects.R
 Rscript paper4-property-types/summer_lots.R
