@@ -14,7 +14,7 @@ packages <- c(
   # Data handling
   "dplyr", "tidyr", "tibble", "purrr", "stringr", "forcats", "lubridate", "rlang",
   # Modelling
-  "mgcv", "gratia", "nabor", "xgboost", "caret", "Hmisc",
+  "mgcv", "gratia", "nabor", "FNN", "xgboost", "caret", "Hmisc",
   # Parallel computing
   "future", "future.apply", "furrr",
   # Plotting and tables

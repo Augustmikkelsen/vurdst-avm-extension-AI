@@ -174,6 +174,27 @@ simulation <- bind_rows(lapply(c(0, 0.1), function(s) {
 save_table(simulation, "simulation")
 ```
 
+## 2.3 Do large changes last?
+
+Houses sold three times also show what a large change is. If it is noise in one
+sale, the GAM's error returns at the next sale. If the house itself has changed,
+the error stays at its new level, and it was already at its old level before.
+
+```{r persistence}
+all_pairs <- pairs_all[usable, ]
+all_pairs$change <- cut(all_pairs$d - typical_change(all_pairs), c(-Inf, -0.4, -0.2, 0.2, 0.4, Inf),
+                        labels = c("below -0.4", "-0.4 to -0.2", "-0.2 to 0.2", "0.2 to 0.4", "above 0.4"))
+k <- match(all_pairs$row2, all_pairs$row1)
+sold_again <- all_pairs[!is.na(k), ]
+sold_again$error3 <- all_pairs$error2[k[!is.na(k)]]
+sold_again %>%
+  group_by(change_first_to_second = change) %>%
+  summarise(n = n(), first_sale = mean(error1), second_sale = mean(error2), third_sale = mean(error3),
+            se_third = sd(error3) / sqrt(n())) %>%
+  mutate(share_reversed = if_else(change_first_to_second == "-0.2 to 0.2", NA, (second_sale - third_sale) / (second_sale - first_sale))) %>%
+  save_table("persistence")
+```
+
 # 3. What a perfect valuation would score
 
 A mixture of three normals fitted to the changes gives the whole distribution of
@@ -294,8 +315,8 @@ bind_rows(c(list(All = same_houses(nearest_alike)), lapply(split(nearest_alike, 
 
 Squared GAM error, split with the estimates above:
 
-- **Noise:** the lower-side estimate, with the middle-sale estimate (low) and the
-  intercept (high) as the range.
+- **Noise:** the lower-side estimate, with the smaller of it and the middle-sale
+  estimate (low) and the intercept (high) as the range.
 - **Shared with the neighbours:** mean squared error minus half the mean squared
   difference to the nearest sale within 30 m.
 - **The house itself:** the rest. Condition, interior and other things the
@@ -315,7 +336,8 @@ budget <- bind_rows(lapply(levels(sales$municipality_type), function(m) {
   s <- estimates(p)
   data.frame(municipality_type = m, share_of_sales = mean(sales$municipality_type == m), mse = all_sales,
              shared = 1 - mean(x$d^2) / 2 / mean(sales$error[x$i]^2),
-             noise = s[["lower_side"]]^2 / repeat_mse, noise_low = s[["middle_sale"]]^2 / repeat_mse, noise_high = s[["intercept"]]^2 / repeat_mse)
+             noise = s[["lower_side"]]^2 / repeat_mse,
+             noise_low = min(s[["middle_sale"]], s[["lower_side"]])^2 / repeat_mse, noise_high = s[["intercept"]]^2 / repeat_mse)
 }))
 total <- budget %>% summarise(municipality_type = "All", across(c(shared, noise, noise_low, noise_high), ~ weighted.mean(.x, share_of_sales * mse)),
                               mse = weighted.mean(mse, share_of_sales), share_of_sales = 1)
@@ -403,6 +425,39 @@ for (i in seq_len(N)) {
 }
 save_table(data.frame(prediction = c("GAM", "GAM and previous sale"),
                       rbind(error_measures(pairs$error2), error_measures(corrected))), "previous_sale")
+```
+
+# 9. Other models against the same ceiling
+
+Reads out-of-fold log predictions from `output/paper3/model_predictions/*.csv(.gz)`
+(a column `row` and one column per model, Paper I's folds) if there are any.
+Completeness uses the ceiling from the lower side. Accuracy is also shown for sales
+of houses with and without another sale in the training folds, because a model that
+finds the earlier sale uses information about the house itself.
+
+```{r other models}
+files <- list.files(file.path(paper_output_dir("paper3"), "model_predictions"), "\\.csv(\\.gz)?$", full.names = TRUE)
+models <- list(`Municipality median` = sales$time_effect, GAM = sales$gam)
+for (f in files) {
+  x <- read.csv(f)
+  for (m in setdiff(names(x), "row")) {
+    v <- rep(NA_real_, nrow(sales))
+    v[x$row] <- x[[m]]
+    models[[m]] <- v
+  }
+}
+in_training <- ave(seq_len(nrow(sales)), sales$id, FUN = length) > ave(seq_len(nrow(sales)), sales$id, sales$validation_set, FUN = length)
+
+compare <- bind_rows(lapply(names(models), function(m) {
+  e <- sales$log_price - models[[m]]
+  ok <- !is.na(e)
+  data.frame(model = m, sales = sum(ok), t(error_measures(e[ok])),
+             PM20_earlier_sale_known = error_measures(e[ok & in_training])[["PM20"]],
+             PM20_no_other_sale = error_measures(e[ok & !in_training])[["PM20"]],
+             completeness_LMAPE = (scores["naive", "LMAPE"] - mean(abs(e[ok]))) /
+               (scores["naive", "LMAPE"] - scores["perfect_lower_side", "LMAPE"]))
+}))
+save_table(compare, "model_comparison")
 ```
 
 ```{r session}

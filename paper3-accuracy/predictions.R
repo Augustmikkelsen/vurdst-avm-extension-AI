@@ -3,10 +3,12 @@
 #
 #   Rscript paper3-accuracy/predictions.R [fold ...]
 #
-# Same formula, folds and settings as Paper I (fit_fold() in R/fit.R), except that
-# bam() accumulates the QR decomposition over chunks of 10,000 rows instead of
-# one chunk of all rows. The penalised fit is the same up to rounding, but a fold
-# needs about 2.5 GB of memory instead of more than 16 GB.
+# Same formula, folds and basis dimensions as Paper I, but fitted with discretised
+# covariates, like the fast property model in R/matched_experiment.R: about 20
+# minutes and 3 GB per fold instead of hours and more than 16 GB. Two settings
+# matter. Coordinates are rounded to 500 m and the grid is large (discrete = 1e6),
+# because the default puts coordinates on a 100 x 100 grid of the whole country.
+# Predictions use discrete = FALSE for the same reason.
 #
 # Writes output/paper3/saved_files/gam_link_fold<i>.rds: the log prediction of
 # fold model i for every property sale, in the row order of dataset_property_sales_cv.
@@ -35,13 +37,17 @@ dir.create(out, recursive = TRUE, showWarnings = FALSE)
 folds <- as.integer(commandArgs(trailingOnly = TRUE))
 if (length(folds) == 0) folds <- seq_len(N)
 
+sales <- dataset_property_sales_cv %>%
+  mutate(across(c(coordinate_east, coordinate_north), ~ 500 * round(.x / 500)))
+
 for (i in folds) {
   file <- file.path(out, sprintf("gam_link_fold%d.rds", i))
   if (file.exists(file)) next
-  model <- bam(gam2_formula, data = filter(dataset_property_sales_cv, validation_set != i),
-               family = tw(link = "log"), method = "fREML", chunk.size = 10000)
-  saveRDS(as.vector(predict(model, dataset_property_sales_cv, type = "link", block.size = 20000)), file)
-  held_out <- dataset_property_sales_cv$validation_set == i
-  error <- readRDS(file)[held_out] - log(dataset_property_sales_cv$sales_price[held_out])
+  model <- bam(gam2_formula, data = filter(sales, validation_set != i),
+               family = tw(link = "log"), method = "fREML", discrete = 1e6)
+  link <- as.vector(predict(model, sales, type = "link", discrete = FALSE, block.size = 10000))
+  saveRDS(link, file)
+  held_out <- sales$validation_set == i
+  error <- link[held_out] - log(sales$sales_price[held_out])
   message("Fold ", i, ": LMAPE ", round(mean(abs(error)), 4), ", PM20 ", round(mean(abs(exp(error) - 1) <= 0.2), 4))
 }
