@@ -64,8 +64,11 @@ if (squares) sales$validation_set <- read.csv(squares_file)$fold
 for (i in folds) {
   file <- file.path(out, sprintf(if (squares) "squares_gam_fold%d.csv" else "gam_link_fold%d.rds", i))
   if (file.exists(file)) next
+  # With squares held out the fit can alternate between two solutions whose deviance
+  # differs by less than 0.1%, so the number of iterations is capped
   model <- bam(gam2_formula, data = filter(sales, validation_set != i),
-               family = tw(link = "log"), method = "fREML", discrete = 1e6)
+               family = tw(link = "log"), method = "fREML", discrete = 1e6,
+               control = gam.control(maxit = if (squares) 40 else 200))
   held_out <- which(sales$validation_set == i)
   rows <- if (squares) held_out else seq_len(nrow(sales))
   link <- as.vector(predict(model, sales[rows, ], type = "link", discrete = FALSE, block.size = 10000))
