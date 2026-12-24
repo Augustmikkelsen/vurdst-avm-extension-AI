@@ -32,6 +32,7 @@ paper2-land/             Paper II: land mass appraisal
   analysis.Rmd             = Analysis_v2.Rmd
 paper3-accuracy/         Paper III: accuracy of hedonic models (work in progress)
   analysis.Rmd             setup/data + Section 5 of the original Analysis.Rmd
+  ml/                      boosted trees and a delta model against the GAM (Python, see its README)
 run.R                    headless runner (Rscript run.R <targets>)
 install_packages.R       installs the CRAN packages used
 output/                  gitignored; one folder per paper (saved_files, checkpoints, cache, figures)

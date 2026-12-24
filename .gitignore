@@ -49,3 +49,6 @@ Paper_figures/
 .RData
 .Rproj.user/
 .Ruserdata
+
+# Python
+__pycache__/
