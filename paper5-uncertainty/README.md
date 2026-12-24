@@ -32,10 +32,12 @@ preferable is a trade-off, not something the data can settle alone.
    widths that vary by home. Check coverage by region, predicted value and
    distance to other sales.
 3. The same for lot sales, using the land models of Paper II.
-4. Compare deduction rules that raise the same revenue: a uniform deduction and
+4. Test whether the margin itself can be explained: a rule based on a few visible
+   facts, such as the model's errors on nearby sales, against a flexible model.
+5. Compare deduction rules that raise the same revenue: a uniform deduction and
    one that follows the uncertainty. Report who is protected, who pays, and how
    far equal homes drift apart.
-5. Separate noise in the sale price from errors in the valuation with the noise
+6. Separate noise in the sale price from errors in the valuation with the noise
    estimate of Paper III.
 
 ## Data
@@ -44,7 +46,7 @@ preferable is a trade-off, not something the data can settle alone.
 
 ## Main risk
 
-A home valued above its price may simply have sold cheaply. Step 5 decides
+A home valued above its price may simply have sold cheaply. Step 6 decides
 whether the results can be interpreted.
 
 ## Depends on

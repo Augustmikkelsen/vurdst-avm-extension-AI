@@ -42,9 +42,10 @@ install_packages.R       installs the CRAN packages used
 output/                  gitignored; one folder per paper (saved_files, checkpoints, cache, figures)
 ```
 
-Paper IV (apartments and summer houses) is planned and needs data that
-are not in this repository. The outlines state questions and
-designs, without results. Suggested order of writing: III, VI, V, VII, IV, VIII, IX.
+Paper IV (apartments and summer houses) is planned. Its sales are not in
+`data/model_dataset.rds`, but the unfiltered files in the Zenodo record hold them.
+The outlines state questions and designs, without results. Suggested order of
+writing: III, VI, IV, V, VII, IX, VIII.
 
 The old Paper II section (Section 4 of `Analysis.Rmd`) is not carried over. It
 is still in the initial commit of this repository and in the original repo.

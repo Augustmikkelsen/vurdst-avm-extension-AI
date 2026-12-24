@@ -38,7 +38,10 @@ the owner on one page: named sales, visible adjustments, one result?
    spatially separated folds.
    Give the flexible model the same variables as well as more, so that the cost
    of a simple form is not mixed up with missing information.
-4. Vary the length of the explanation: the number of sales and of adjustments.
+4. A second form: the value from Paper I's model plus one visible correction, the
+   average error of the model on the nearest sales. Shrink the correction towards
+   zero when it rests on few sales.
+5. Vary the length of the explanation: the number of sales and of adjustments.
 
 ## Data
 
