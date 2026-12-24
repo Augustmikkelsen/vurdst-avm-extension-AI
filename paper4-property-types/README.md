@@ -2,9 +2,11 @@
 
 **Working title:** *One valuation model for houses, apartments and summer houses? Sharing location information across property types*
 
-Status: plan and first tests. The published dataset holds houses and house lots
-only, so nothing here is a result about apartments or summer houses. Everything
-in this folder rests on public sources and the published dataset. Result tables
+Status: plan and first tests. The modelling file `model_dataset.rds` holds houses
+and house lots only, but the unfiltered files in the same
+[Zenodo record](https://zenodo.org/records/21359555) also hold apartments,
+summer houses and lots in summer house zones. `build_types.R` picks them out.
+Everything in this folder rests on public sources and that record. Result tables
 are written to `output/paper4/` and are not tracked.
 
 ## 1. Question
@@ -96,36 +98,46 @@ third version with the curve of ordinary houses.
 
 ## 5. Tests
 
-| # | Test | Data | Status |
-|---|---|---|---|
-| T1 | Accuracy for a target type with 200 up to all of its sales known: own, transferred and joint models | Stand-ins now, real types later | `type_transfer.R` |
-| T1b | T1 with boosted trees, where one big model can find for itself how types differ | as T1 | `one_big_model.R` |
-| T2 | The same with no target sales in the municipality | as T1 | `type_transfer.R`, `one_big_model.R` |
-| T3 | One location index? Correlation and slope between the types' location values | as T1 | `type_transfer.R` |
-| T4 | Lot curve estimated on ordinary lots and carried to coastal, dense and rural-zone lots | Published lots | `lot_transfer.R` |
-| T6 | T1 to T3 with apartments and summer houses | D1 | needs data |
-| T7 | Paper 2's matched experiment for summer house lots | D1, D2 | needs data |
-| T8 | Land values under apartments against site prices per m2 of permitted floor area, with the developer's costs modelled | D1, D3, D4 | needs data |
-| T9 | Neighbouring flats and houses: land value per m2 on both sides of a plan boundary | D1, D5 | needs data |
+With the real types:
 
-The stand-ins are semi-detached houses, small houses by the coast and small
-homes in cities. They are houses, so they show how transfer works under
-scarcity and not how well it will work for apartments.
+| # | Test | Script |
+|---|---|---|
+| R1 | Accuracy for apartments, summer houses and houses with 200 up to all of their sales known: a model of their own, a model of the other types, and one big model | `real_types.R` |
+| R2 | The same with no sales of the type in the municipality | `real_types.R` |
+| R3 | One location index? Correlation between the types' location values, with a check of how reliable they are. Effects of size and age by type | `type_effects.R` |
+| R4 | Paper 2's matched experiment for summer house lots: the same lot model with no house price, the price of a standard summer house, and that of a standard ordinary house | `summer_lots.R` |
+
+With groups of houses in place of a scarce type (semi-detached houses, small
+houses by the coast, small homes in cities). They show how sharing works in an
+additive model and when the types are close relatives:
+
+| # | Test | Script |
+|---|---|---|
+| S1 | Own, transferred and joint additive models with 200 up to all sales known, and with none in the municipality | `type_transfer.R` |
+| S2 | The same with boosted trees | `one_big_model.R` |
+| S3 | Lot curve estimated on ordinary lots and carried to coastal, dense and rural-zone lots | `lot_transfer.R` |
+
+Still to do:
+
+| # | Test | Needs |
+|---|---|---|
+| N1 | Additive joint models with the real types and a location surface for each | nothing new |
+| N2 | Land under apartments against site prices per m2 of permitted floor area, with the developer's costs modelled | D3, D4 |
+| N3 | Neighbouring flats and houses: land value per m2 on both sides of a plan boundary | D5 |
 
 ## 6. Data to obtain
 
 | # | Data | Needed variables | Where |
 |---|---|---|---|
-| D1 | Sales and stock of flats and summer houses, 2014 to 2023, same deliveries as Paper 1 | For all: ids, price, date, sale flags, coordinates, floor area, building year, rebuilding year, rooms, bathrooms, heating, walls, roof, the distance and view variables. Flats: **floor, number of floors, lift, balcony, units in the building, registered allocation key, share of commercial space**. Summer houses: **winter insulation, plot on leased land, summer house zone, annexes** | The unfiltered extracts behind Paper 1, [Zenodo record 21359555](https://zenodo.org/records/21359555), may already hold both types: `data-raw/01_extract.R` applies no type filter, and `02_build_dataset.Rmd` removes them. The variables in bold are not in the extract and need the raw deliveries |
-| D2 | Sales of summer house lots, sales for demolition, and appraisals by estate agents | Price, date, lot size, zone, plan limits; for appraisals the date and purpose | Lots possibly in `grundsalg.rds` (same record). The rest from the agency |
-| D3 | Sales of sites for apartment buildings | Price, date, buyer type, **permitted floor area**, use, share of social housing, whether roads, drainage and VAT are included | Raw lot sales in plan category 1130 and mixed-use categories; municipal tenders |
+| D1 | More about each dwelling | Flats: **floor, lift, balcony, registered allocation key, whether the sale is of a new flat**. Summer houses: **winter insulation, plot on leased land, annexes** | The raw deliveries or the building register. The sales themselves, with size, age, materials, rooms and location, are in the Zenodo record |
+| D2 | Sales of summer house lots, sales for demolition, and appraisals by estate agents | Price, date, lot size, zone, plan limits; for appraisals the date and purpose | Lots are in `grundsalg.rds` (same record). The rest from the agency |
+| D3 | Sales of sites for apartment buildings | Price, date, buyer type, **permitted floor area**, use, share of social housing, whether roads, drainage and VAT are included | `grundsalg.rds` has some lots in plan category 1130, but mostly in mixed plans. A usable set needs manual checks and municipal tenders |
 | D4 | Building costs for apartment blocks and houses per m2, by year and region | Cost, standard, included items | Statistics Denmark's cost index gives the trend; the level needs another source |
 | D5 | Plan data as polygons with dates | Category, maximum coverage, floors, adoption date | [Plandata.dk](https://www.plandata.dk) |
-| D6 | Average prices per m2 for houses, flats and summer houses by area and quarter | Price, number of sales | Statistics Denmark and Finans Danmark. Enough for a first check of T3 at area level |
+| D6 | Average prices per m2 for houses, flats and summer houses by area and quarter | Price, number of sales | Statistics Denmark and Finans Danmark. A check of R3 at area level |
 | D7 | Published land values of flats and summer houses | Standardised value, land value, year | Individual decisions and the public valuation site. For describing the rule, not for training |
 
-D1 comes first: with it, T6 can run with the existing code. For D3, the number
-of clean sales decides whether T8 becomes a test or a case study.
+The number of clean sales in D3 decides whether N2 becomes a test or a case study.
 
 ## 7. Outline
 
@@ -143,6 +155,14 @@ If site sales prove too few, part (c) becomes a paper of its own.
 ## 8. How to run
 
 ```bash
+# Real types. build_types.R downloads 500 MB; one of the files takes more than
+# 16 GB of memory to read (see the note in the script)
+Rscript paper4-property-types/build_types.R
+Rscript paper4-property-types/real_types.R --target="Apartment"      # xgboost; also "Summer house" and "House"
+Rscript paper4-property-types/type_effects.R
+Rscript paper4-property-types/summer_lots.R
+
+# Groups of houses in place of a scarce type
 Rscript paper4-property-types/type_transfer.R --target=semi_detached
 Rscript paper4-property-types/type_transfer.R --target=coastal_small
 Rscript paper4-property-types/type_transfer.R --target=urban_small
@@ -151,7 +171,7 @@ Rscript paper4-property-types/lot_transfer.R           # after semi_detached
 ```
 
 The models are fitted side by side on `--cores=4`, which needs about 15 GB of
-memory; use fewer cores on a smaller machine. The first run
-took about 11 minutes and the next two about 5 each.
+memory; use fewer cores on a smaller machine. `type_transfer.R` took about 11 minutes for
+semi-detached houses and 5 for the other groups, `real_types.R` about half an hour a type.
 `--quick` uses 30,000 sales for a check in about a minute. Set
 `OPENBLAS_NUM_THREADS=1` if R uses OpenBLAS, because the fits already run in parallel.

@@ -6,8 +6,8 @@
 # Run type_transfer.R --target=semi_detached first: the standardised house value
 # comes from its model of detached houses.
 #
-# The published data hold no summer house lots. Three groups of house lots stand
-# in for a kind of lot with few sales: lots within 500 m of the coast, lots
+# Three groups of house lots stand in for a kind of lot with few sales (for real
+# summer house lots see summer_lots.R): lots within 500 m of the coast, lots
 # planned for dense low-rise housing, and lots in the rural zone. For each group
 # the lot price is predicted with
 #

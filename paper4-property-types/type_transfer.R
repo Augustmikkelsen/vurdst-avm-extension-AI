@@ -3,7 +3,7 @@
 #
 #   Rscript paper4-property-types/type_transfer.R [--target=semi_detached] [--threads=1] [--cores=4] [--quick]
 #
-# The published data hold detached and semi-detached houses only, so groups of
+# model_dataset.rds holds detached and semi-detached houses only, so groups of
 # houses stand in for a property type with fewer sales:
 #
 #   semi_detached  semi-detached houses; the source is detached houses
@@ -13,9 +13,8 @@
 #                  and the large cities (towards flats)
 #
 # In the last two the source is all other houses, so the target lies at the edge
-# of the source's range. They remain houses. Add a definition to `targets` in
-# prepare_types.R to use real flats or summer houses once those sales are
-# available (see README.md).
+# of the source's range. They remain houses. For real apartments and summer
+# houses see real_types.R.
 #
 #   1. Transfer: how well are sales of the target type predicted by a model of
 #      their own, by the source type's model, and by joint models, when few or

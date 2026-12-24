@@ -76,7 +76,8 @@ predictions <- map_dfr(sizes, function(known) {
   map_dfr(seq_len(if (known < length(train_rows) && !quick) 3 else 1), function(draw) {
     log_step("Target sales known: ", known, ", draw ", draw)
     set.seed(1000 + draw)
-    compare_trees(tibble(r = train_rows) %>% slice_sample(n = known) %>% pull(r), test_rows, source_trees) %>%
+    known_rows <- tibble(r = train_rows) %>% slice_sample(n = known) %>% pull(r)
+    compare_trees(known_rows, test_rows, source_trees) %>%
       mutate(known = known, draw = draw, .before = 1)
   })
 })
