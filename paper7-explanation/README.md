@@ -17,9 +17,9 @@ the owner on one page: named sales, visible adjustments, one result?
 
 ## Possible contribution
 
-1. For given smoothing parameters, the prediction of an additive model is a
-   weighted sum of past sales (on the working scale of the fit). Write each
-   valuation that way and ask how many sales are needed to reproduce it.
+1. Test whether a short list of nearby sales, each adjusted with the terms of an
+   additive model, can match the additive model itself, and how far both are from
+   the best flexible model.
 2. Do the same for land values, where the two-step method of Paper II hides the
    link between a value and the sales behind it.
 3. Test when a gap between the main model and a simple rule should trigger a
@@ -29,11 +29,14 @@ the owner on one page: named sales, visible adjustments, one result?
 
 1. Benchmark: median price per square metre of the most similar sales, indexed
    to the valuation date, using only earlier sales.
-2. The same with adjustments taken from the additive model.
-3. Compare with Papers I and III on random folds and on spatially separated
-   folds.
-4. Measure the length of the explanation: number of sales and adjustments that
-   bring the value within 1, 5 and 10% of the model's.
+2. The nearest sales, each adjusted for size, age and date with the additive
+   model, and averaged by distance. Leave out the home's own earlier sales.
+3. Compare with Papers I and III forward in time, on random folds and on
+   spatially separated folds.
+4. Vary the length of the explanation: the number of sales and of adjustments.
+
+The exact weights of an additive model on past sales are too spread out to serve
+as an explanation, so they are not pursued.
 
 ## Data
 
@@ -41,5 +44,5 @@ the owner on one page: named sales, visible adjustments, one result?
 
 ## Main risk
 
-If the weights spread over thousands of sales, the exact rewriting explains
-nothing, and only the approximation in step 2 is useful.
+Nearby sales explain a value only where there are some. In thin areas the short
+list may be less accurate than the model, and the paper must say where.

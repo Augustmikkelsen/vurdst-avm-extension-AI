@@ -5,13 +5,12 @@
 ## Question
 
 Are cheap and expensive lots valued at the same share of their price once noise
-in the prices is removed? Does information from house prices make land values
-more even?
+in the prices is removed? Can unequal treatment be told apart from imprecision?
 
 ## What exists
 
-- Land assessments: Lin & Jhen (2009) and Lin (2010), Taipei; Bell & Bowman
-  (2008), three US areas, against modelled values.
+- Land assessments against modelled values: Lin & Jhen (2009), Taipei; Bell &
+  Bowman (2008), three US areas.
 - Noise in prices creates apparent regressivity: Kochin & Parks (1982), Clapp
   (1990), McMillen & Singh (2022), Amornsiripanitch (2022).
 - No study found of a national land tax base tested against lot sales with the
@@ -25,7 +24,10 @@ more even?
    that allow for noise: the lot's other sale as instrument, the noise estimate
    of Paper III, and distribution-based measures.
 3. Results on random and on spatially separated folds, by municipality type.
-4. Translate the differences into tax under the current rates.
+4. Compare with calibration: a model can be right on average at every value it
+   gives and still look regressive when lots are sorted by price, because it
+   misses information.
+5. Translate the differences into tax under the current rates.
 
 ## Data
 
