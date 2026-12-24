@@ -92,7 +92,8 @@ mirror_lower_side <- function(pairs) {
 # d must be centred. The mixture gives the whole distribution of e, from which
 # any accuracy measure of a perfect valuation can be computed.
 unpack_noise <- function(p) {
-  sd_noise <- exp(cumsum(c(p[1], exp(p[2]), exp(p[3]))))
+  # capped at 3 log points, so that a component without weight cannot run away
+  sd_noise <- pmin(exp(cumsum(c(p[1], exp(p[2]), exp(p[3])))), 3)
   q <- exp(c(0, p[4], p[5]))
   walk <- exp(cumsum(c(p[6], exp(p[7]))))
   list(sd = sd_noise, prob = q / sum(q), walk = walk, prob_walk = c(plogis(p[8]), 1 - plogis(p[8])))
