@@ -282,12 +282,21 @@ ceiling_type %>%
 
 Pairs are grouped by the value the GAM predicts from the other folds. Grouping by
 the price itself builds in part of the answer: a price that is low by chance also
-lies far below its prediction. The last columns show how large that artefact is.
+lies far below its prediction. Grouping by the prediction alone can err the other
+way, because houses that the model values too low end up among the cheap. Two
+groupings in between are therefore shown as well: the average of price and
+prediction, and the average of the two sale prices, moved to the date of the first
+sale. If the two sales are equally noisy, the last one is unrelated to the noise in
+their difference.
 
 ```{r heteroskedasticity}
 by_group <- function(x) cut(x, quantile(x, 0:10 / 10), include.lowest = TRUE, labels = FALSE)
-grouping <- bind_rows(lapply(c("predicted_value", "own_price"), function(v) {
-  x <- if (v == "predicted_value") pairs$value else sales$log_price[pairs$row1]
+first_price <- sales$log_price[pairs$row1]
+groupings <- list(predicted_value = pairs$value, own_price = first_price,
+                  price_and_prediction = (first_price + sales$gam[pairs$row1]) / 2,
+                  both_prices = first_price + pairs$d / 2)
+grouping <- bind_rows(lapply(names(groupings), function(v) {
+  x <- groupings[[v]]
   pairs %>% mutate(decile = by_group(x), x = x) %>% group_by(decile) %>%
     summarise(value = exp(mean(x)), noise_mean_abs = mean(abs(d)) / sqrt(2), noise_robust_sd = mad(d) / sqrt(2),
               share_large = mean(abs(d) > 0.4), gam_LMAPE = mean(abs(error1)), gam_bias = mean(error1)) %>%
