@@ -15,6 +15,8 @@ the owner on one page: named sales, visible adjustments, one result?
 - Boucher (2026, working paper) tests the comparable-sales method on 391,000
   sales in Quebec against hedonic and boosted models. A repeat on Danish data is
   not enough for a paper.
+- Sijp (2026) finds that an additive model matches the assessor's boosted trees in
+  Cook County (read in part only). The paper must say what it adds to that.
 - Knebelmann, Pouliquen & Sarr (IFS WP 26/34) study the acceptance of
   algorithmic valuation in Dakar.
 

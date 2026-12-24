@@ -15,7 +15,6 @@ the same everywhere?
 - Demolition sales as evidence of land value: Rosenthal & Helsley (1994), Dye &
   McMillen (2007), Gedal & Ellen (2018); Barth, Benedictow & Røed Larsen (2023)
   for six Norwegian cities.
-- Lot sales linked to later sales of new houses: Ahlfeldt & McMillen (2020).
 - Demolished single-family houses in Denmark are counted by BUILD (2022), without
   an analysis of land prices.
 
