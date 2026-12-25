@@ -32,10 +32,20 @@ paper2-land/             Paper II: land mass appraisal
   analysis.Rmd             = Analysis_v2.Rmd
 paper3-accuracy/         Paper III: accuracy of hedonic models (work in progress)
   analysis.Rmd             setup/data + Section 5 of the original Analysis.Rmd
+paper5-uncertainty/      Paper V: how sure is a valuation, and the price of caution (outline)
+paper6-revaluation/      Paper VI: fresh, indexed or averaged values (outline, first script)
+paper7-explanation/      Paper VII: a valuation an owner can check (outline)
+paper8-equity/           Paper VIII: who pays the land tax (outline)
+paper9-teardowns/        Paper IX: buying a house for the land (outline)
 run.R                    headless runner (Rscript run.R <targets>)
 install_packages.R       installs the CRAN packages used
 output/                  gitignored; one folder per paper (saved_files, checkpoints, cache, figures)
 ```
+
+Paper IV (apartments and summer houses) is planned. Its sales are not in
+`data/model_dataset.rds`, but the unfiltered files in the Zenodo record hold them.
+The outlines state questions and designs, without results. Suggested order of
+writing: III, VI, IV, V, IX, VII, VIII.
 
 The old Paper II section (Section 4 of `Analysis.Rmd`) is not carried over. It
 is still in the initial commit of this repository and in the original repo.
