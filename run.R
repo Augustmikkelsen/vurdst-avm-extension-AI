@@ -10,6 +10,7 @@
 #   Rscript run.R paper2-matched        # Paper 2's matched experiment and standard house (Sections 11 and 12)
 #   Rscript run.R paper2-overlap        # overlap checks on top of the matched experiment (Section 13)
 #   Rscript run.R paper2-extended       # extended land model and teardown sales (not used in Paper 2)
+#   Rscript run.R paper2-further        # further checks for Paper 2 (after paper2-matched)
 #   Rscript run.R paper1                # knit the full Paper 1 notebook (slow)
 #   Rscript run.R paper1-models paper2 --force   # refit even if models exist
 #
@@ -37,6 +38,11 @@
 #   paper2-extended Runs paper2-land/land_model_extended.R: an extended land model and
 #                  the teardown sales. Not part of Paper 2 and changes none of its
 #                  files. Writes to output/paper2/extended.
+#
+#   paper2-further Runs paper2-land/further_checks.R: accuracy weighted to the housing
+#                  stock, interpolated residuals, a pooled model, sampling error in
+#                  the standard-house price. Adds further_*.csv to Paper 2's tables
+#                  and changes none of the others. PAPER2_FURTHER_PARTS selects parts.
 #
 # Environment variables
 #   AVM_WORKERS         Number of folds fitted in parallel (default 4). Each fold
@@ -70,7 +76,7 @@ force <- "--force" %in% args
 targets <- setdiff(args, "--force")
 if (length(targets) == 0) targets <- c("paper1-models", "paper2")
 
-valid <- c("paper1-models", "paper1", "paper2", "paper2-all", "paper2-matched", "paper2-overlap", "paper2-extended")
+valid <- c("paper1-models", "paper1", "paper2", "paper2-all", "paper2-matched", "paper2-overlap", "paper2-extended", "paper2-further")
 if (!all(targets %in% valid)) stop("Unknown target(s): ", paste(setdiff(targets, valid), collapse = ", "),
                                    ". Valid targets: ", paste(valid, collapse = ", "))
 
@@ -208,6 +214,20 @@ run_paper2_extended <- function() {
   sys.source(file.path(root, "paper2-land", "land_model_extended.R"), envir = globalenv())
 }
 
+# Further checks for Paper 2, on the lots and standardized values of Section 11
+run_paper2_further <- function() {
+  Sys.setenv(PAPER2_RUN_MATCHED = "TRUE")
+  dir_paper2 <- file.path(root, "output", "paper2")
+  dir.create(dir_paper2, recursive = TRUE, showWarnings = FALSE)
+  old_wd <- setwd(dir_paper2)
+  on.exit(setwd(old_wd), add = TRUE)
+  rmd <- file.path(root, "paper2-land", "analysis.Rmd")
+  run_chunks(rmd, c("paths", "setup", "Load and preprocess", "Cross-validation folds"))
+  if (load_property_models()) run_chunks(rmd, "Load property model")
+  run_chunks(rmd, c("Prediction helpers", "Standardization", "Standardized values", "Matched setup"))
+  sys.source(file.path(root, "paper2-land", "further_checks.R"), envir = globalenv())
+}
+
 knit_notebook <- function(rmd, paper) {
   out_dir <- file.path(root, "output", paper)
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
@@ -229,6 +249,7 @@ for (target in targets) {
          "paper2-matched" = run_paper2_matched(),
          "paper2-overlap" = run_paper2_overlap(),
          "paper2-extended" = run_paper2_extended(),
+         "paper2-further" = run_paper2_further(),
          "paper2" = ,
          "paper2-all" = {
            if (!file.exists(file.path(root, "output", "paper1", "saved_files", "models_gam2.rds"))) {
