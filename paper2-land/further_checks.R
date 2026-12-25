@@ -10,7 +10,7 @@
 # Tables go to the output folder of Paper 2.
 #
 #   stock    further_stock_weighted.csv, further_stock_gain.csv, further_stock_sensitivity.csv,
-#            further_distance_bins.csv
+#            further_distance_bins.csv, further_gain_by_region.csv
 #            accuracy when the held-out lots are weighted so that their distances
 #            to other lot sales are those of the housing stock
 #   kriged   further_kriged_gain.csv, further_kriged_stock_*.csv, further_covariance.csv
@@ -140,6 +140,27 @@ if ("stock" %in% further_parts) {
   }), .id = "weights")
   print(further_stock_sensitivity, digits = 3)
   save_table(further_stock_sensitivity, "further_stock_sensitivity")
+
+  # The gain by municipality type. The large cities are only three
+  # municipalities, too few for a bootstrap interval.
+  further_gain_by_region <- bind_rows(lapply(c(0, 25, 100, 400), function(detail) {
+    bind_rows(lapply(c("random", "municipality"), function(held_out) {
+      w <- pick(detail, TRUE) %>% filter(design == held_out)
+      n <- pick(detail, FALSE) %>% filter(design == held_out)
+      n <- n[match(w$id, n$id), ]
+      stopifnot(!anyNA(n$id))
+      bind_rows(lapply(split(seq_len(nrow(w)), as.character(lots_matched$m[w$row])), function(i) {
+        sums <- rowsum(cbind(w$hit[i] - n$hit[i], 1), as.character(w$municipality[i]))
+        set.seed(6)
+        boot <- replicate(999, { draw <- sums[sample(nrow(sums), replace = TRUE), , drop = FALSE]; sum(draw[, 1]) / sum(draw[, 2]) })
+        data.frame(k = detail, design = held_out, lots = length(i), municipalities = nrow(sums), without = mean(n$hit[i]), with = mean(w$hit[i]),
+                   gain = mean(w$hit[i] - n$hit[i]), lower = quantile(boot, 0.025, names = FALSE), upper = quantile(boot, 0.975, names = FALSE),
+                   lmape_without = mean(n$log_error[i]), lmape_with = mean(w$log_error[i]))
+      }), .id = "region")
+    }))
+  }))
+  print(further_gain_by_region, digits = 3)
+  save_table(further_gain_by_region, "further_gain_by_region")
 }
 
 # ------------------------------------------------------------------------------
