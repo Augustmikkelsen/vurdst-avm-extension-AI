@@ -18,8 +18,10 @@ in the prices is removed? Can unequal treatment be told apart from imprecision?
   (1990), McMillen & Singh (2022), Amornsiripanitch (2022).
 - Land assessments against lot sales are routine in US ratio studies, for example
   Idaho's for 2024 values (published June 2025). The comparison itself is not new.
-- What we have not found (December 2026) is a national study outside the US that
-  removes the noise in prices and shows who pays.
+- Outside the US: Bertot (SSRN 7747540, 2026; abstract read) compares official land
+  values with lot prices in New South Wales.
+- What we have not found (December 2026) is a study that removes the noise in lot
+  prices and shows who pays the tax.
 
 ## Design
 
