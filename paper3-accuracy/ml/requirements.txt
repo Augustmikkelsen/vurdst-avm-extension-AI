@@ -1,0 +1,8 @@
+lightgbm>=4.7
+numpy
+pandas>=3.0
+pyarrow
+pyproj
+rasterio
+scipy
+shapely
