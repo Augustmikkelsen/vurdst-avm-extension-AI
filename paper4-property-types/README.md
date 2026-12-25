@@ -41,7 +41,7 @@ The paper asks three questions.
 - **Scarcity.** The ministry describes sales of undeveloped land for owner-occupied
   flats as very limited ([Skatteøkonomisk Redegørelse 2021, ch. 5](https://svmn.dk/media/Skatteministeriet/Dokumenter/PDF'er/Regnemetoder_-_kapitler_af_Skatte%C3%B8konomisk_Redeg%C3%B8relse/sr21-kap-5.pdf), p. 183).
 - **Summer houses have a curve of their own**, based on lot sales, estate agents'
-  appraisals and sales for demolition ([Den juridiske vejledning H.A.5.2.4](https://tax.dk/jv/ha/H_A_5_2_4.htm)).
+  appraisals and sales for demolition ([Den juridiske vejledning H.A.5.2.4](https://info.skat.dk/data.aspx?oid=2296678)).
   The [standard summer house](https://www.vurderingsportalen.dk/ejerbolig/vurdering/forstaa-din-vurdering/grundvaerdi-hus/grundvaerdikurven-for-huse)
   is from 1980, wooden and 80 m2. Where a plan allows both uses, both curves are read and the higher value applies.
 
@@ -184,5 +184,5 @@ Rscript paper4-property-types/lot_transfer.R           # after semi_detached
 The models are fitted side by side on `--cores=4`, which needs about 15 GB of
 memory; use fewer cores on a smaller machine. `type_transfer.R` took about 11 minutes for
 semi-detached houses and 5 for the other groups, `real_types.R` up to an hour a type.
-`--quick` uses 30,000 sales for a check in about a minute. Set
+`--quick` uses 30,000 to 40,000 sales for a check in about a minute. Set
 `OPENBLAS_NUM_THREADS=1` if R uses OpenBLAS, because the fits already run in parallel.
