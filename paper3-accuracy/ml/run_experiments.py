@@ -6,6 +6,9 @@
     python run_experiments.py hard block5km        5 km squares held out
     python run_experiments.py hard fwd2023         next year's sales, earlier sales only
 
+Add "extended" to the last three to correct the extended GAM instead of Paper 1's
+GAM. Its fits come from `gam_folds.R <scheme> <left out> <threads> extended`.
+
 Predictions go to output/paper3/ml/predictions/, one column of log prices per model.
 All settings were chosen on part of the training folds of fold 1.
 """
@@ -75,31 +78,32 @@ def scratch(data, y, sets):
     save("scratch", pd.DataFrame({"scratch": prediction}))
 
 
-def splits(scheme, data):
+def splits(scheme, data, prefix=""):
     """(train, test, out-of-fold GAM prediction) for each part of a scheme."""
+    files = prefix + scheme
     if scheme.startswith("fwd"):
         cutoff, half = int(scheme[3:]), (data["id"].to_numpy(dtype="int64") * 7919) % 2 + 1
         year = data["t"].to_numpy() // 1
-        base = np.where(half == 1, gam(scheme, 1), gam(scheme, 2))
+        base = np.where(half == 1, gam(files, 1), gam(files, 2))
         test = np.flatnonzero(year == cutoff)
-        base[test] = gam(scheme, 0)[test]
+        base[test] = gam(files, 0)[test]
         yield np.flatnonzero(year < cutoff), test, base
         return
     fold = data["fold"] if scheme == "paper1" else pd.read_csv(DIR / "folds.csv")[f"fold_{scheme}"]
     fold = fold.to_numpy()
     for i in FOLDS:
         base = np.full(len(data), np.nan)
-        base[fold == i] = gam(scheme, i)[fold == i]
+        base[fold == i] = gam(files, i)[fold == i]
         for j in FOLDS:
             if j != i:  # the GAM that saw neither fold i nor fold j
-                base[fold == j] = gam(scheme, "".join(map(str, sorted((i, j)))))[fold == j]
+                base[fold == j] = gam(files, "".join(map(str, sorted((i, j)))))[fold == j]
         yield np.flatnonzero(fold != i), np.flatnonzero(fold == i), base
 
 
-def delta(data, y, sets, scheme="paper1"):
+def delta(data, y, sets, scheme="paper1", prefix=""):
     forward = scheme.startswith("fwd")
     parts = []
-    for train, test, base in splits(scheme, data):
+    for train, test, base in splits(scheme, data, prefix):
         base = base + np.median((y - base)[train])   # the GAM predicts means, the loss is about medians
         extra = comparables(data, base, y, train, test, earlier_only=forward)
         own = extra.columns[extra.columns.str.startswith("own_")]
@@ -125,15 +129,19 @@ def delta(data, y, sets, scheme="paper1"):
     truth = y[out.index]
     for name in out:
         report(name, out[name].to_numpy() - truth, own if own.any() else None)
-    for limit in (0.05, 0.10, 0.15, 0.20):
-        report(f"everything, at most {limit:.0%}", limited(out["gam"], out["delta_everything"], limit) - truth)
-    save(f"delta_{scheme}", out)
+    for name in ("open_data", "everything"):         # open_data uses no other sale
+        for limit in (0.05, 0.10, 0.15, 0.20):
+            report(f"{name}, at most {limit:.0%}", limited(out["gam"], out[f"delta_{name}"], limit) - truth)
+    save(f"delta_{prefix}{scheme}", out)
 
 
 if __name__ == "__main__":
     task = sys.argv[1]
     inputs = load()
+    base_gam = "extended_" if sys.argv[-1] == "extended" else ""
     if task == "hard":
-        delta(*inputs, scheme=sys.argv[2])
+        delta(*inputs, scheme=sys.argv[2], prefix=base_gam)
+    elif task == "delta":
+        delta(*inputs, prefix=base_gam)
     else:
-        {"information": information, "scratch": scratch, "delta": delta}[task](*inputs)
+        {"information": information, "scratch": scratch}[task](*inputs)

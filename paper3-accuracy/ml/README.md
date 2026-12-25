@@ -68,6 +68,16 @@ done
 python paper3-accuracy/ml/run_experiments.py hard fwd2023
 ```
 
+To correct the extended GAM instead of Paper 1's GAM, make the same fits with
+`extended` and add the word to the experiment:
+
+```bash
+for f in 0 1 2; do
+  Rscript paper3-accuracy/ml/gam_folds.R fwd2023 $f 1 extended
+done
+python paper3-accuracy/ml/run_experiments.py hard fwd2023 extended
+```
+
 `explainable.py block5km` and `explainable.py fwd2023` run the same tests. They need
 no GAM fits.
 
