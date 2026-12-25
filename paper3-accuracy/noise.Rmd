@@ -657,7 +657,7 @@ if (all(file.exists(squares_files))) {
 Out-of-fold log predictions of any models under a harder test, such as sales in one
 year predicted from earlier sales only. One file per test in
 `output/paper3/hard_tests/*.csv(.gz)`, with a column `row` and one column per model;
-the column `gam` is the benchmark. Logical and integer columns are ignored.
+the column `gam` is the benchmark, if there is one. Logical and integer columns are ignored.
 
 ```{r hard tests}
 files <- list.files(file.path(paper_output_dir("paper3"), "hard_tests"), "\\.csv(\\.gz)?$", full.names = TRUE)
@@ -672,7 +672,7 @@ hard <- bind_rows(lapply(files, function(f) {
     ok <- !is.na(e)
     data.frame(test = sub("\\.csv(\\.gz)?$", "", basename(f)), model = m, sales = sum(ok), t(error_measures(e[ok])),
                PM20_not_sold_before = error_measures(e[ok & !before])[["PM20"]],
-               removed_of_gam_mse = 1 - mean(e[ok]^2) / mean((y - x$gam)[ok]^2))
+               removed_of_gam_mse = if ("gam" %in% columns) 1 - mean(e[ok]^2) / mean((y - x$gam)[ok]^2) else NA)
   }))
 }))
 if (nrow(hard) > 0) save_table(hard, "hard_tests")
