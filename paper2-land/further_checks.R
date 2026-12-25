@@ -26,7 +26,7 @@
 #   houses   further_house_models.csv
 #            the curve with standard-house prices from other house price models,
 #            if data/standard_house_on_lots.csv.gz exists
-#   learners further_learners.csv
+#   learners further_learners.csv, further_learners_stock_*.csv
 #            the gain from house prices when lot prices are modelled with a
 #            random forest or boosted trees (packages ranger and gbm)
 #
@@ -420,7 +420,7 @@ if ("houses" %in% further_parts && file.exists(file_house_models)) {
 
 # The matched comparison with other models of lot prices. Both versions know the
 # region, the date, the lot, the amenities and the coordinates, and the settings
-# are fixed in advance. The buffers are those of 5 km.
+# are fixed in advance.
 learner_packages <- c("ranger", "gbm")
 has_learners <- all(vapply(learner_packages, requireNamespace, logical(1), quietly = TRUE))
 if ("learners" %in% further_parts && !has_learners) message("Packages ranger and gbm are needed; the part 'learners' is skipped")
@@ -452,8 +452,23 @@ if ("learners" %in% further_parts && has_learners) {
     })
   }
 
-  splits_learners <- c(splits_designs, Filter(function(s) s$info$radius == 5, splits_buffers))
-  further_learners <- gain_by(run_further(splits_learners, run_learners), c("design", "learner"))
+  learned <- run_further(splits_distance, run_learners)
+  further_learners <- gain_by(learned %>% mutate(design = if_else(design == "buffer", sprintf("lots within %s km removed", radius), design)),
+                              c("design", "learner"))
   print(further_learners[c("design", "learner", "n", "without", "with", "gain", "lower", "upper")], digits = 3)
   save_table(further_learners, "further_learners")
+
+  # Weighted to the distances of the housing stock
+  learned <- learned %>% mutate(id = paste(design, fold, radius, row))
+  learned$distance <- unlist(lapply(splits_distance, function(s) {
+    setNames(nearest_distance(lots_matched[s$training, ], lots_matched[s$test, ]),
+             paste(s$info$design, s$info$fold, if (is.null(s$info$radius)) NA else s$info$radius, s$test))
+  }))[learned$id]
+  pick <- function(name, ev) learned[learned$learner == name & learned$with_ev == ev, ]
+  further_learners_stock <- stock_weighted(list("Forest, without house prices" = pick("forest", FALSE), "Forest, with house prices" = pick("forest", TRUE),
+                                                "Boosted trees, without house prices" = pick("boosted", FALSE), "Boosted trees, with house prices" = pick("boosted", TRUE)),
+                                           pairs = list(c(2, 1), c(4, 3)))
+  print(further_learners_stock, digits = 3)
+  save_table(further_learners_stock$accuracy, "further_learners_stock_weighted")
+  save_table(further_learners_stock$gain, "further_learners_stock_gain")
 }
