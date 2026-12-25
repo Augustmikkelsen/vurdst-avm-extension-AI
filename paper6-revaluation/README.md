@@ -40,6 +40,9 @@ would cost in accuracy, is an open question for any mass appraisal.
 - Averaging land values over years is existing tax practice in Vancouver, New South
   Wales, Queensland and Canberra. The theory goes back to Quan & Quigley (1991)
   and Lang & Nakamura (1991).
+- Weighting valuations by their uncertainty gives the lowest error for Norwegian
+  flats: Doerner, Oust & Pollestad (2026, abstract read). They combine valuations
+  of the same home, not rounds.
 - No split of valuation changes into market and estimation noise found, and no
   test on later sales of averaging rounds (search of December 2026).
 
