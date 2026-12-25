@@ -1,0 +1,745 @@
+---
+title: "Paper III: How accurate can a house price model get?"
+author: "August E. G. Mikkelsen"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+Sale prices are noisy, so no model can match them exactly. This notebook
+estimates the noise, turns it into a ceiling on accuracy and compares Paper I's
+GAM with that ceiling. It replaces the sketch in Section 3.2 of `analysis.Rmd`.
+
+Three limits are kept apart:
+
+1. **Transaction noise:** the spread of prices for the same house at the same
+   time. It binds every model, whatever it knows. Estimated from repeat sales.
+2. **The limit given the registers:** the best prediction from the recorded
+   variables and the location. Estimated from pairs of similar neighbours.
+3. **The limit of an interpretable model:** what the GAM reaches.
+
+Run `Rscript paper3-accuracy/predictions.R` first. Tables are written to
+`output/paper3/saved_files/`.
+
+```{r setup, message=FALSE, warning=FALSE}
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(lubridate)
+library(ggplot2)
+library(mgcv)
+library(splines)
+
+source(here::here("R", "paths.R"))
+source(here::here("R", "noise.R"))
+knitr::opts_chunk$set(message = FALSE, warning = FALSE)
+theme_set(theme_minimal(base_size = 11) +
+            theme(panel.grid.minor = element_blank(), legend.position = "top", legend.justification = "left",
+                  axis.title = element_text(colour = "#666666"), axis.text = element_text(colour = "#666666")))
+colours <- c("GAM" = "#257de0", "Noise, upper estimate" = "#f47230", "Noise, lower side only" = "#00b894")
+save_figure <- function(plot, name, width = 7, height = 4) {
+  ggsave(file.path(dir_out, paste0(name, ".pdf")), plot, width = width, height = height)
+  plot
+}
+
+dir_out <- file.path(paper_output_dir("paper3"), "saved_files")
+save_table <- function(x, name) {
+  write.csv(x, file.path(dir_out, paste0(name, ".csv")), row.names = FALSE)
+  knitr::kable(x, digits = 3)
+}
+B <- as.integer(Sys.getenv("PAPER3_BOOTSTRAP", "200"))
+```
+
+# 1. Data and GAM predictions
+
+```{r data}
+N <- 4
+dataset <- load_model_dataset()
+source(here::here("R", "preprocess.R"), local = knitr::knit_global())
+source(here::here("R", "cv.R"), local = knitr::knit_global())
+
+sales <- as.data.frame(dataset_property_sales_cv)
+link <- sapply(seq_len(N), function(i) readRDS(file.path(dir_out, sprintf("gam_link_fold%d.rds", i))))
+sales$log_price <- log(sales$sales_price)
+sales$gam <- link[cbind(seq_len(nrow(sales)), sales$validation_set)]
+sales$error <- sales$log_price - sales$gam
+gam_mean <- rowMeans(link)
+
+accuracy <- bind_rows(
+  c(municipality_type = "All", as.list(error_measures(sales$error))),
+  bind_rows(lapply(split(sales$error, sales$municipality_type), function(e) as.list(error_measures(e))), .id = "municipality_type"))
+save_table(accuracy, "gam_accuracy")
+```
+
+# 2. Transaction noise from repeat sales
+
+Pairs are consecutive sales of the same house. Main sample: no change in the
+registered characteristics, nothing built or rebuilt from the year of the first
+sale, and at least half a year between the sales, because many quicker pairs
+repeat the same price and look like one sale registered twice. The price change
+is adjusted for the market with the GAM's time effect, and its mean is removed by
+holding period, since houses resold quickly have on average risen in price.
+
+The registers are read once per delivery, so an improvement that is not
+registered stays in the sample. It makes the noise look larger than it is.
+
+```{r repeat sales}
+pairs_all <- repeat_sale_pairs(sales)
+pairs_all$d <- pairs_all$dlog - (gam_mean[pairs_all$row2] - gam_mean[pairs_all$row1])
+pairs_all$value <- (sales$gam[pairs_all$row1] + sales$gam[pairs_all$row2]) / 2
+pairs_all$error1 <- sales$error[pairs_all$row1]
+pairs_all$error2 <- sales$error[pairs_all$row2]
+
+centre <- function(p) { p$d <- p$d - as.vector(predict(gam(d ~ s(gap), data = p))); p }
+usable <- !(pairs_all$same_price & pairs_all$gap < 0.5)
+unchanged <- usable & !pairs_all$changed & !pairs_all$rebuilt
+pairs <- centre(pairs_all[unchanged & pairs_all$gap > 0.5, ])
+
+pairs %>%
+  group_by(holding_period = cut(gap, c(0.5, 1, 2, 3, 4, 5, 7, 10))) %>%
+  summarise(n = n(), sd = sd(d) / sqrt(2), robust_sd = mad(d) / sqrt(2),
+            mean_abs = mean(abs(d)) / sqrt(2),
+            correlation_gam_errors = cor(error1, error2)) %>%
+  save_table("repeat_by_gap")
+```
+
+If the changes were noise alone, large increases and large decreases would be
+equally common.
+
+```{r asymmetry}
+median_centred <- pairs$d - typical_change(pairs)
+data.frame(threshold = c(0.1, 0.2, 0.3, 0.4, 0.6)) %>%
+  rowwise() %>%
+  mutate(share_increase = mean(median_centred > threshold), share_decrease = mean(median_centred < -threshold)) %>%
+  save_table("asymmetry")
+```
+
+## 2.1 Estimates
+
+- **Intercept:** variance of the change against the holding period, extrapolated
+  to zero (Case and Shiller, 1987). Unregistered improvements that do not grow
+  with time count as noise, so this is an upper estimate.
+- **Robust intercept:** the same line through scaled MADs, for ordinary sales.
+- **Lower side:** the intercept from price changes below the typical change only,
+  mirrored. Noise is as likely to lower as to raise the change, improvements only
+  raise it.
+- **Middle sale:** houses sold three times. Noise in the middle sale moves the
+  two changes in opposite directions, improvements do not.
+
+```{r noise estimates}
+local_trend <- fitted(bam(pmax(pmin(error, 0.6), -0.6) ~
+                            te(coordinate_east, coordinate_north, sales_date_numeric,
+                               d = c(2, 1), k = c(120, 8), bs = c("tp", "cr")),
+                          data = sales, discrete = TRUE))
+
+estimates <- function(p) {
+  t <- middle_sale_pairs(p)
+  lower <- mirror_lower_side(p)
+  c(intercept = fit_variance_line(p$d, p$gap)[["sd_noise"]],
+    robust_intercept = fit_mad_line(p$d, p$gap)[["sd_noise"]],
+    lower_side = fit_variance_line(lower$d, lower$gap)[["sd_noise"]],
+    middle_sale = middle_sale_noise(t))
+}
+variants <- list(
+  main = pairs,
+  local_price_trends = centre(mutate(pairs, d = d - (local_trend[row2] - local_trend[row1]))),
+  gap_over_1_year = centre(pairs[pairs$gap > 1, ]),
+  gap_over_2_years = centre(pairs[pairs$gap > 2, ]),
+  with_registered_changes = centre(pairs_all[usable & pairs_all$gap > 0.5, ]))
+
+noise_estimates <- bind_rows(lapply(variants, function(p) {
+  ci <- cluster_bootstrap(p, p$id, estimates, B)
+  data.frame(method = rownames(ci), pairs = nrow(p), middle_sales = nrow(middle_sale_pairs(p)), ci)
+}), .id = "sample")
+save_table(noise_estimates, "noise_estimates")
+```
+
+## 2.2 Check on simulated data
+
+Same pairs and holding periods, known noise. The second case adds a permanent
+improvement of random size to one pair in ten: the intercept counts it as noise,
+the middle sale does not.
+
+```{r simulation}
+simulate_pairs <- function(p, sd_noise, share_improved, sd_walk = 0.04) {
+  e <- rnorm(nrow(sales), 0, sd_noise)
+  p$d <- e[p$row2] - e[p$row1] + rnorm(nrow(p), 0, sd_walk * sqrt(p$gap)) +
+    rbinom(nrow(p), 1, share_improved) * rnorm(nrow(p), 0.2, 0.2)
+  centre(p)
+}
+set.seed(1)
+simulation <- bind_rows(lapply(c(0, 0.1), function(s) {
+  r <- replicate(20, estimates(simulate_pairs(pairs, 0.07, s)))
+  data.frame(share_improved = s, method = rownames(r), true_sd = 0.07, mean_estimate = rowMeans(r), sd_estimate = apply(r, 1, sd))
+}))
+save_table(simulation, "simulation")
+```
+
+## 2.3 Do large changes last?
+
+Houses sold three times also show what a large change is. If it is noise in one
+sale, the GAM's error returns at the next sale. If the house itself has changed,
+the error stays at its new level, and it was already at its old level before.
+
+```{r persistence}
+all_pairs <- pairs_all[usable, ]
+all_pairs$change <- cut(all_pairs$d - typical_change(all_pairs), c(-Inf, -0.4, -0.2, 0.2, 0.4, Inf),
+                        labels = c("below -0.4", "-0.4 to -0.2", "-0.2 to 0.2", "0.2 to 0.4", "above 0.4"))
+k <- match(all_pairs$row2, all_pairs$row1)
+sold_again <- all_pairs[!is.na(k), ]
+sold_again$error3 <- all_pairs$error2[k[!is.na(k)]]
+sold_again %>%
+  group_by(change_first_to_second = change) %>%
+  summarise(n = n(), first_sale = mean(error1), second_sale = mean(error2), third_sale = mean(error3),
+            se_third = sd(error3) / sqrt(n())) %>%
+  mutate(share_reversed = if_else(change_first_to_second == "-0.2 to 0.2", NA, (second_sale - third_sale) / (second_sale - first_sale))) %>%
+  save_table("persistence")
+```
+
+## 2.4 Who the estimate rests on
+
+Houses that sell often are not a random sample. The estimates are repeated for
+groups that differ in how strong the selection should be. Two of them address
+specific objections:
+
+- **Market up by more than 15%:** owners rarely sell below what they paid, which
+  hides price falls. That cannot matter much when the market has risen.
+- **Without demolition candidates:** the house in the housing stock is at least ten
+  years newer than the one sold.
+
+```{r subgroups}
+stock <- dataset %>% filter(type == "Property")
+stock_built <- stock$year_built[match(sales$id, stock$id)]
+sale_year <- year(sales$sales_date)
+later_house <- !is.na(stock_built) & stock_built >= sale_year & stock_built - sales$year_built >= 10
+
+market_change <- pairs_all$dlog - pairs_all$d
+main <- unchanged & pairs_all$gap > 0.5
+second_year <- sale_year[pairs_all$row2]
+built <- sales$year_built[pairs_all$row1]
+detached <- sales$house_type[pairs_all$row1] == "Detached"
+times_sold <- ave(seq_len(nrow(sales)), sales$id, FUN = length)[pairs_all$row1]
+subgroups <- list(
+  "All" = main, "Without demolition candidates" = main & !later_house[pairs_all$row1],
+  "Market up by more than 15%" = main & market_change > 0.15, "Market up by less" = main & market_change <= 0.15,
+  "Second sale up to 2018" = main & second_year <= 2018, "Second sale from 2019" = main & second_year > 2018,
+  "Detached" = main & detached, "Semi-detached" = main & !detached,
+  "Built before 1940" = main & built < 1940, "Built 1940-1979" = main & built >= 1940 & built < 1980,
+  "Built from 1980" = main & built >= 1980,
+  "Sold twice" = main & times_sold == 2, "Sold three times or more" = main & times_sold > 2)
+bind_rows(lapply(subgroups, function(k) {
+  p <- centre(pairs_all[k, ])
+  lower <- mirror_lower_side(p)
+  score <- perfect_accuracy(fit_noise_mixture(lower$d, lower$gap))
+  data.frame(pairs = nrow(p), t(estimates(p)), lower_side_mixture_sd = score[["RMSLE"]],
+             lower_side_PM20 = score[["PM20"]], gam_PM20 = error_measures(c(p$error1, p$error2))[["PM20"]])
+}), .id = "group") %>%
+  save_table("noise_by_subgroup")
+```
+
+# 3. What a perfect valuation would score
+
+A mixture of three normals fitted to the changes gives the whole distribution of
+the noise, including its heavy tails, and with it the scores of a model that knew
+every true value. The distribution-free bounds use only pairs resold within two
+years. All pairs together include unregistered improvements, so they give a low
+ceiling (`perfect_`). The mirrored lower side leaves them out (`lower_side_`).
+
+```{r ceiling}
+ceiling_row <- function(p) {
+  m <- fit_noise_mixture(p$d, p$gap)
+  near <- p$gap < 2
+  g <- error_measures(c(p$error1, p$error2))
+  lower <- mirror_lower_side(p)
+  lower_scores <- perfect_accuracy(fit_noise_mixture(lower$d, lower$gap))
+  data.frame(n = nrow(p), value = exp(mean(p$value)), core_sd = m$sd[1], converged = m$convergence == 0,
+             t(setNames(perfect_accuracy(m), paste0("perfect_", names(perfect_accuracy(m))))),
+             t(setNames(lower_scores, paste0("lower_side_", names(lower_scores)))),
+             t(distribution_free_bounds(p$d[near])),
+             t(setNames(g, paste0("gam_", names(g)))))
+}
+pairs$decile <- cut(pairs$value, quantile(pairs$value, 0:10 / 10), include.lowest = TRUE, labels = FALSE)
+ceiling_type <- bind_rows(c(list(All = ceiling_row(pairs)), lapply(split(pairs, pairs$municipality_type), ceiling_row)), .id = "group")
+ceiling_value <- bind_rows(lapply(split(pairs, pairs$decile), ceiling_row), .id = "group")
+save_table(ceiling_type, "ceiling_by_type")
+save_table(ceiling_value, "ceiling_by_value")
+
+ceiling_type %>%
+  transmute(group = reorder(group, gam_PM20), GAM = gam_PM20, low = perfect_PM20, high = lower_side_PM20) %>%
+  {ggplot(., aes(y = group)) +
+     geom_segment(aes(x = GAM, xend = low, yend = group), colour = "#d9d9d9", linewidth = 0.6) +
+     geom_segment(aes(x = low, xend = high, yend = group), colour = "#666666", linewidth = 0.6) +
+     geom_point(aes(x = GAM, colour = "GAM"), size = 3) +
+     geom_point(aes(x = low, colour = "Noise, upper estimate"), size = 3) +
+     geom_point(aes(x = high, colour = "Noise, lower side only"), size = 3) +
+     geom_text(aes(x = GAM, label = scales::percent(GAM, 1)), nudge_y = 0.3, size = 3, colour = "#666666") +
+     scale_colour_manual(values = colours, breaks = names(colours)) +
+     scale_x_continuous(labels = scales::percent, limits = c(0.5, 1)) +
+     labs(x = "Sales within 20% of the price: the GAM and a perfect valuation", y = NULL, colour = NULL)} %>%
+  save_figure("fig_ceiling_by_type")
+```
+
+# 4. Does the noise vary with the price?
+
+Pairs are grouped by the value the GAM predicts from the other folds. Grouping by
+the price itself builds in part of the answer: a price that is low by chance also
+lies far below its prediction. Grouping by the prediction alone can err the other
+way, because houses that the model values too low end up among the cheap. Two
+groupings in between are therefore shown as well: the average of price and
+prediction, and the average of the two sale prices, moved to the date of the first
+sale. If the two sales are equally noisy, the last one is unrelated to the noise in
+their difference.
+
+```{r heteroskedasticity}
+by_group <- function(x) cut(x, quantile(x, 0:10 / 10), include.lowest = TRUE, labels = FALSE)
+first_price <- sales$log_price[pairs$row1]
+groupings <- list(predicted_value = pairs$value, own_price = first_price,
+                  price_and_prediction = (first_price + sales$gam[pairs$row1]) / 2,
+                  both_prices = first_price + pairs$d / 2)
+grouping <- bind_rows(lapply(names(groupings), function(v) {
+  x <- groupings[[v]]
+  pairs %>% mutate(decile = by_group(x), x = x) %>% group_by(decile) %>%
+    summarise(value = exp(mean(x)), noise_mean_abs = mean(abs(d)) / sqrt(2), noise_robust_sd = mad(d) / sqrt(2),
+              share_large = mean(abs(d) > 0.4), gam_LMAPE = mean(abs(error1)), gam_bias = mean(error1)) %>%
+    mutate(grouped_by = v)
+}))
+save_table(grouping, "noise_by_value")
+
+# Elasticity of the noise with respect to value: 0 is a constant percentage,
+# -1 a constant amount in DKK
+elasticity <- function(p) {
+  p$a <- abs(p$d)
+  p$year <- p$gap
+  c(all = coef(glm(a ~ value + year, family = quasi(link = "log", variance = "mu^2"), data = p, start = c(-2.5, 0, 0)))[["value"]],
+    above_1.5m = coef(glm(a ~ value + year, family = quasi(link = "log", variance = "mu^2"), data = p[p$value > log(1.5e6), ], start = c(-2.5, 0, 0)))[["value"]])
+}
+e <- cluster_bootstrap(pairs, pairs$id, elasticity, B)
+save_table(data.frame(sample = rownames(e), e), "noise_elasticity")
+
+curve_data <- bind_rows(
+  transmute(pairs, value, y = (abs(error1) + abs(error2)) / 2, series = "GAM"),
+  transmute(pairs, value, y = abs(d) / sqrt(2), series = "Noise, upper estimate"),
+  transmute(mirror_lower_side(pairs), value, y = abs(d) / sqrt(2), series = "Noise, lower side only"))
+(ggplot(curve_data, aes(exp(value) / 1e6, y, colour = series, fill = series)) +
+  geom_smooth(method = "gam", formula = y ~ s(x), linewidth = 0.8, alpha = 0.15) +
+  scale_x_log10(breaks = c(0.5, 1, 2, 4, 8)) +
+  scale_colour_manual(values = colours, breaks = names(colours)) +
+  scale_fill_manual(values = colours, breaks = names(colours)) +
+  coord_cartesian(xlim = c(0.5, 9), ylim = c(0, NA)) +
+  labs(x = "Predicted value, million DKK (log scale)", y = "Mean absolute log error", colour = NULL, fill = NULL)) %>%
+  save_figure("fig_noise_by_value")
+```
+
+# 5. Near-identical neighbours
+
+Different houses close to each other, sold within a year. The spread of the
+difference between their GAM errors contains noise and whatever sets the two
+houses apart, so half its variance is an upper estimate of the noise. How it falls
+with distance shows how much of the GAM's error neighbours share, which a model
+with more spatial detail could in principle remove.
+
+```{r neighbours}
+neighbours <- neighbour_pairs(sales)
+neighbours$d <- sales$error[neighbours$row1] - sales$error[neighbours$row2]
+neighbours %>%
+  mutate(sample = "All") %>%
+  bind_rows(neighbours %>% filter(alike) %>% mutate(sample = "Near-identical")) %>%
+  group_by(sample, distance = cut(distance, c(0, 15, 30, 60, 100, 200, 400, 800), include.lowest = TRUE)) %>%
+  filter(!is.na(distance)) %>%
+  summarise(n = n(), sd = sqrt(mean(d^2) / 2), robust_sd = mad(d) / sqrt(2), mean_abs = mean(abs(d)) / sqrt(2), .groups = "drop") %>%
+  save_table("neighbours_by_distance")
+
+# Each sale once, with its nearest partner
+both <- bind_rows(transmute(neighbours, i = row1, j = row2, distance, alike, d),
+                  transmute(neighbours, i = row2, j = row1, distance, alike, d)) %>% arrange(i, distance)
+nearest_alike <- both %>% filter(alike, distance <= 100) %>% distinct(i, .keep_all = TRUE)
+nearest_alike$municipality_type <- sales$municipality_type[nearest_alike$i]
+same_houses <- function(x) {
+  data.frame(sales = nrow(x), neighbour_mean_abs = mean(abs(x$d)) / sqrt(2), neighbour_sd = sqrt(mean(x$d^2) / 2),
+             neighbour_robust_sd = mad(x$d) / sqrt(2), gam_LMAPE = mean(abs(sales$error[x$i])), gam_RMSLE = sqrt(mean(sales$error[x$i]^2)))
+}
+bind_rows(c(list(All = same_houses(nearest_alike)), lapply(split(nearest_alike, nearest_alike$municipality_type), same_houses)), .id = "municipality_type") %>%
+  save_table("neighbours_same_houses")
+```
+
+These pairs also answer an objection to repeat sales. Two sales of the same house
+can share an error, for example because the seller remembers the first price, and
+shared errors cancel in the difference. Two neighbours have different owners. If
+the noise were large but shared within a house, near-identical neighbours would
+still differ by the full amount. Pairs sold within 90 days need almost no price
+index, and would be closer to each other if buyers copied the last sale nearby.
+
+```{r neighbour ceiling}
+alike <- neighbours %>%
+  filter(alike, distance <= 60) %>%
+  mutate(municipality_type = sales$municipality_type[row1],
+         years = abs(sales$sales_date_numeric[row1] - sales$sales_date_numeric[row2]))
+neighbour_ceiling <- function(x) {
+  data.frame(pairs = nrow(x), sd = sqrt(mean(x$d^2) / 2), t(perfect_accuracy(fit_noise_mixture(x$d, rep(1e-6, nrow(x))))))
+}
+neighbour_noise <- bind_rows(c(
+  list(`Within 15 m` = neighbour_ceiling(filter(alike, distance <= 15)), `Within 60 m` = neighbour_ceiling(alike),
+       `Within 60 m and 90 days` = neighbour_ceiling(filter(alike, years < 0.25))),
+  lapply(split(alike, alike$municipality_type), neighbour_ceiling)), .id = "group")
+save_table(neighbour_noise, "neighbour_ceiling")
+```
+
+# 6. The limit given the registers
+
+What would remain if a model used the registered variables and the location
+perfectly? Half the squared difference between the errors of two neighbours is
+modelled as a function of how much they differ in distance, time and each
+registered variable, and predicted for every sale at zero difference. This is a
+limit for unlimited data, not something a model can reach with the sales there are.
+It leans on extrapolation from similar houses to houses that have no similar
+neighbour, so the figures for the near-identical houses alone (Section 5) are the
+check.
+
+```{r register limit}
+gaps <- function(p) {
+  a <- function(v) abs(sales[[v]][p$row1] - sales[[v]][p$row2])
+  l <- function(v) abs(log(sales[[v]][p$row1] / sales[[v]][p$row2]))
+  u <- function(v) as.numeric(as.character(sales[[v]][p$row1]) != as.character(sales[[v]][p$row2]))
+  data.frame(half_square = p$d^2 / 2, half_abs = abs(p$d) / sqrt(2),
+             municipality_type = sales$municipality_type[p$row1],
+             value = (sales$gam[p$row1] + sales$gam[p$row2]) / 2,
+             built = (sales$year_built[p$row1] + sales$year_built[p$row2]) / 2,
+             size = l("living_space"), lot = l("lot_size"), age = pmin(a("year_built"), 60),
+             rebuilt = pmin(a("year_rebuilt"), 50), years = a("sales_date_numeric"), distance = p$distance,
+             house = u("house_type"), roof = u("roof_type"), wall = u("wall_type"),
+             heating = u("heating_type"), bathrooms = u("number_of_bathrooms"))
+}
+set.seed(1)
+near <- neighbours[neighbours$distance <= 300, ]
+near <- gaps(near[sample.int(nrow(near), min(3e5, nrow(near))), ])
+no_gap <- data.frame(municipality_type = sales$municipality_type, value = sales$gam, built = sales$year_built,
+                     size = 0, lot = 0, age = 0, rebuilt = 0, years = 0, distance = 0, house = 0, roof = 0,
+                     wall = 0, heating = 0, bathrooms = 0)
+terms <- "s(value, by = municipality_type) + municipality_type + s(built) + s(size) + s(lot) + s(age) + s(rebuilt) +
+          s(distance) + years + house + roof + wall + heating + bathrooms"
+limit <- sapply(c("half_square", "half_abs"), function(y) {
+  m <- bam(as.formula(paste(y, "~", terms)), data = near[near[[y]] > 1e-8, ], family = Gamma(link = "log"), discrete = TRUE)
+  as.vector(predict(m, no_gap, type = "response", discrete = FALSE))
+})
+by_type <- function(x) c(All = mean(x), tapply(x, sales$municipality_type, mean))
+register_limit <- data.frame(LMAPE_limit = by_type(limit[, "half_abs"]), LMAPE_gam = by_type(abs(sales$error)),
+                             RMSLE_limit = sqrt(by_type(limit[, "half_square"])), RMSLE_gam = sqrt(by_type(sales$error^2)))
+register_limit <- cbind(municipality_type = rownames(register_limit), register_limit)
+save_table(register_limit, "register_limit")
+```
+
+Three answers to how much of the GAM's squared error a better model on the same
+variables could remove, given unlimited data:
+
+- **All sales:** the neighbour estimate above, which extrapolates most.
+- **Near-identical houses:** the sales that have such a neighbour, no extrapolation.
+- **Learning curve:** boosted trees trained on growing samples and extrapolated
+  (`learning_curve.py`). This is the limit for that kind of model. The last row is
+  what it reaches with the sales there are.
+
+```{r missed}
+missed <- data.frame(
+  estimate = c("All sales, neighbours", "Near-identical houses only"),
+  share_of_gam_mse = c(1 - (register_limit$RMSLE_limit[1] / register_limit$RMSLE_gam[1])^2,
+                       1 - mean(nearest_alike$d^2) / 2 / mean(sales$error[nearest_alike$i]^2)))
+curve_file <- file.path(dir_out, "learning_curve_limit.csv")
+if (file.exists(curve_file)) {
+  curve_limit <- read.csv(curve_file) %>% filter(measure == "MSE", fold == "all")
+  curve <- read.csv(file.path(dir_out, "learning_curve.csv"))
+  full <- curve %>% group_by(fold) %>% slice_max(n, n = 1) %>% ungroup()
+  gam_mse <- mean(sales$error^2)
+  missed <- rbind(missed, data.frame(estimate = c("Learning curve, unlimited sales", "Boosted trees, all sales available"),
+                                     share_of_gam_mse = 1 - c(curve_limit$limit, mean(full$MSE)) / gam_mse))
+}
+save_table(missed, "missed_by_gam")
+```
+
+# 7. What the GAM's error consists of
+
+The squared error is split at the two limits:
+
+- **Noise:** the lower-side estimate. Low: the smaller of it and the middle-sale
+  estimate. High: the smaller of the intercept and the near-identical neighbours,
+  which are both upper estimates.
+- **Not in the registers:** from the noise to the limit given the registers.
+- **In the registers and the location, but missed by the GAM:** the rest.
+
+The column `shared` is the part of the error a sale has in common with its nearest
+sale within 30 m, whatever that house looks like.
+
+```{r budget}
+nearest <- both %>% distinct(i, .keep_all = TRUE) %>% filter(distance <= 30)
+nearest$municipality_type <- sales$municipality_type[nearest$i]
+budget <- bind_rows(lapply(levels(sales$municipality_type), function(m) {
+  x <- nearest[nearest$municipality_type == m, ]
+  p <- pairs[pairs$municipality_type == m, ]
+  mse <- mean(sales$error[sales$municipality_type == m]^2)
+  # repeat sales are easier to value, so their noise is compared with their own error
+  scale <- mse / mean(c(p$error1, p$error2)^2)
+  s <- estimates(p)^2 * scale
+  data.frame(municipality_type = m, share_of_sales = mean(sales$municipality_type == m), mse = mse,
+             noise = s[["lower_side"]], noise_low = min(s[["middle_sale"]], s[["lower_side"]]),
+             noise_high = min(s[["intercept"]], neighbour_noise$sd[neighbour_noise$group == m]^2),
+             registers = register_limit$RMSLE_limit[register_limit$municipality_type == m]^2,
+             shared = mse * (1 - mean(x$d^2) / 2 / mean(sales$error[x$i]^2)))
+}))
+budget <- bind_rows(budget %>% summarise(municipality_type = "All", across(mse:shared, ~ sum(.x * share_of_sales)), share_of_sales = 1), budget) %>%
+  transmute(municipality_type, share_of_sales, mse, noise = noise / mse, noise_low = noise_low / mse, noise_high = noise_high / mse,
+            not_in_registers = registers / mse - noise, missed_by_gam = 1 - registers / mse, shared = shared / mse)
+save_table(budget, "error_budget")
+
+parts <- c(noise = "Sale price noise", not_in_registers = "Not in the registers", missed_by_gam = "Missed by the GAM")
+budget %>%
+  select(municipality_type, all_of(names(parts))) %>%
+  pivot_longer(-municipality_type) %>%
+  mutate(municipality_type = factor(municipality_type, rev(budget$municipality_type)),
+         name = factor(parts[name], rev(parts))) %>%
+  {ggplot(., aes(value, municipality_type, fill = name)) +
+     geom_col(width = 0.6, colour = "white", linewidth = 0.7) +
+     geom_text(aes(label = scales::percent(value, 1)), position = position_stack(vjust = 0.5), size = 3, colour = "white") +
+     scale_fill_manual(values = setNames(c("#00b894", "#6a4ce2", "#ec4647"), parts), breaks = parts) +
+     scale_x_continuous(labels = scales::percent) +
+     labs(x = "Share of the GAM's mean squared error", y = NULL, fill = NULL)} %>%
+  save_figure("fig_error_budget")
+```
+
+# 8. How far is the GAM from the ceiling?
+
+Completeness (Fudenberg et al., 2022) is the share of the attainable error
+reduction that a model achieves, starting from a naive valuation: the median price
+in the municipality, moved with the GAM's time effect. The perfect scores come from
+the pairs and are reweighted to all sales by predicted value and municipality type.
+
+```{r completeness}
+sales$time_effect <- as.vector(predict(gam(log_price ~ municipality + s(sales_date_numeric, by = municipality_type),
+                                           data = sales[, c("log_price", "municipality", "municipality_type", "sales_date_numeric")])))
+breaks <- quantile(pairs$value, 0:5 / 5)
+breaks[c(1, 6)] <- c(-Inf, Inf)
+cell <- function(value, type) paste(type, cut(value, breaks, labels = FALSE))
+target <- table(cell(sales$gam, sales$municipality_type)) / nrow(sales)
+pair_cell <- cell(pairs$value, pairs$municipality_type)
+target <- target[names(target) %in% pair_cell]
+
+cells <- split(pairs, pair_cell)[names(target)]
+cells <- lapply(cells, function(p) if (nrow(p) >= 200) p else NULL)
+target <- target[!vapply(cells, is.null, logical(1))]
+cells <- Filter(Negate(is.null), cells)
+perfect <- sapply(cells, function(p) perfect_accuracy(fit_noise_mixture(p$d, p$gap)))
+perfect_lower <- sapply(cells, function(p) {
+  lower <- mirror_lower_side(p)
+  perfect_accuracy(fit_noise_mixture(lower$d, lower$gap))
+})
+weights <- as.vector(target) / sum(target)
+average <- function(x) {
+  a <- setNames(as.vector(x %*% weights), rownames(x))
+  a["RMSLE"] <- sqrt(sum(weights * x["RMSLE", ]^2))
+  a
+}
+bind_rows(lapply(names(cells), function(k) {
+  p <- cells[[k]]
+  data.frame(municipality_type = p$municipality_type[1], value_quintile = sub(".* ", "", k), pairs = nrow(p),
+             mean_value = exp(mean(p$value)), robust_sd_2_years = mad(p$d[p$gap < 2]) / sqrt(2), t(perfect[, k]),
+             t(setNames(perfect_lower[, k], paste0("lower_side_", rownames(perfect_lower)))))
+})) %>% save_table("noise_by_type_and_value")
+message("Cells cover ", round(100 * sum(target), 1), "% of all sales")
+
+scores <- rbind(naive = error_measures(sales$log_price - sales$time_effect),
+                gam = error_measures(sales$error),
+                perfect_all_pairs = average(perfect),
+                perfect_lower_side = average(perfect_lower))
+completeness <- sapply(c("perfect_all_pairs", "perfect_lower_side"), function(k) {
+  (scores["naive", ] - scores["gam", ]) / (scores["naive", ] - scores[k, ])
+})
+colnames(completeness) <- c("completeness_all_pairs", "completeness_lower_side")
+save_table(data.frame(measure = colnames(scores), t(scores), completeness), "completeness")
+```
+
+## 8.1 How firm is the ceiling?
+
+The ceiling is only as good as the noise estimate, so it is tested in four ways.
+
+```{r ceiling simulation}
+# (1) Known noise with heavy tails: does the method find the right ceiling?
+# Per scenario: 90% of sales have an SD of 5%, 10% an SD of 20%. `improved` is the
+# share of pairs with an unregistered improvement, `shared` the correlation between
+# the errors of a house's two sales.
+draw_noise <- function(n) rnorm(n) * ifelse(runif(n) < 0.1, 0.20, 0.05)
+recover_ceiling <- function(improved, shared) {
+  p <- pairs[sample.int(nrow(pairs), 8000), ]
+  common <- draw_noise(nrow(p))
+  # a share of the second errors are copies of the first, so the distribution is kept
+  e1 <- draw_noise(nrow(p))
+  e2 <- ifelse(runif(nrow(p)) < shared, e1, common)
+  p$d <- e2 - e1 + rnorm(nrow(p), 0, 0.04 * sqrt(p$gap)) + rbinom(nrow(p), 1, improved) * abs(rnorm(nrow(p), 0.2, 0.2))
+  p <- centre(p)
+  lower <- mirror_lower_side(p)
+  c(all_pairs = perfect_accuracy(fit_noise_mixture(p$d, p$gap))[["PM20"]],
+    lower_side = perfect_accuracy(fit_noise_mixture(lower$d, lower$gap))[["PM20"]])
+}
+set.seed(2)
+true_PM20 <- mean(abs(exp(-draw_noise(1e6)) - 1) <= 0.2)
+recovery <- bind_rows(lapply(list(c(0, 0), c(0.1, 0), c(0.2, 0), c(0, 0.3), c(0.1, 0.3)), function(s) {
+  r <- replicate(3, recover_ceiling(s[1], s[2]))
+  data.frame(improved = s[1], shared = s[2], true_PM20 = true_PM20, t(rowMeans(r)))
+}))
+save_table(recovery, "ceiling_recovery")
+```
+
+```{r ceiling sensitivity}
+# (2) If the errors of two sales of a house have the correlation r, the difference
+# shows only the share 1 - r of the variance. Noise is scaled up accordingly.
+fits <- lapply(cells, function(p) {
+  lower <- mirror_lower_side(p)
+  list(all_pairs = fit_noise_mixture(p$d, p$gap), lower_side = fit_noise_mixture(lower$d, lower$gap))
+})
+scaled_ceiling <- function(which, factor) {
+  sum(weights * vapply(fits, function(f) { m <- f[[which]]; m$sd <- m$sd * factor; perfect_accuracy(m)[["PM20"]] }, 0))
+}
+total_sd <- function(which) sqrt(sum(weights * vapply(fits, function(f) sum(f[[which]]$prob * f[[which]]$sd^2), 0)))
+shared <- expand.grid(correlation = c(0, 0.25, 0.5, 0.75), estimate = c("all_pairs", "lower_side"), stringsAsFactors = FALSE)
+shared$noise_sd <- mapply(function(r, w) total_sd(w) / sqrt(1 - r), shared$correlation, shared$estimate)
+shared$PM20 <- mapply(function(r, w) scaled_ceiling(w, 1 / sqrt(1 - r)), shared$correlation, shared$estimate)
+save_table(shared, "ceiling_shared_errors")
+
+# How many times larger the noise would have to be for a perfect valuation to score
+# no better than 90%, 80% and the GAM
+break_even <- expand.grid(PM20 = c(0.9, 0.8, mean(abs(exp(-sales$error) - 1) <= 0.2)), estimate = c("all_pairs", "lower_side"), stringsAsFactors = FALSE)
+break_even$times_larger <- mapply(function(target, w) uniroot(function(k) scaled_ceiling(w, k) - target, c(0.1, 60))$root, break_even$PM20, break_even$estimate)
+break_even$noise_sd <- mapply(function(k, w) k * total_sd(w), break_even$times_larger, break_even$estimate)
+save_table(break_even, "ceiling_break_even")
+
+# (3) Near-identical neighbours have different owners, so nothing is shared between
+# the two sales of one house. Their ceiling, weighted to the types of all sales.
+type_share <- prop.table(table(sales$municipality_type))
+by_type_ceiling <- neighbour_noise[match(names(type_share), neighbour_noise$group), ]
+save_table(data.frame(all_sales_PM20 = sum(type_share * by_type_ceiling$PM20),
+                      all_sales_sd = sqrt(sum(type_share * by_type_ceiling$sd^2))), "ceiling_neighbours_weighted")
+```
+
+# 9. The previous sale as information
+
+If the GAM's error on a house repeats itself, the last price of the house says
+something about its value now. The slope is estimated on three folds of houses and
+applied to the fourth. The error at the first sale is taken from the GAM that did
+not see the second sale, so the price being predicted has not leaked into it.
+
+```{r previous sale}
+house_fold <- as.integer(factor(pairs$id)) %% N + 1
+known <- data.frame(error2 = pairs$error2, gap = pairs$gap,
+                    error1 = sales$log_price[pairs$row1] - link[cbind(pairs$row1, sales$validation_set[pairs$row2])])
+corrected <- numeric(nrow(pairs))
+for (i in seq_len(N)) {
+  f <- lm(error2 ~ error1 * gap, data = known[house_fold != i, ])
+  corrected[house_fold == i] <- pairs$error2[house_fold == i] - predict(f, known[house_fold == i, ])
+}
+save_table(data.frame(prediction = c("GAM", "GAM and previous sale"),
+                      rbind(error_measures(pairs$error2), error_measures(corrected))), "previous_sale")
+```
+
+# 10. Other models against the same ceiling
+
+Reads out-of-fold log predictions from `output/paper3/model_predictions/*.csv(.gz)`
+(a column `row` and one column per model, Paper I's folds) if there are any.
+Completeness uses the ceiling from the lower side. Accuracy is also shown for sales
+of houses with and without another sale in the training folds, because a model that
+finds the earlier sale uses information about the house itself.
+
+```{r other models}
+files <- list.files(file.path(paper_output_dir("paper3"), "model_predictions"), "\\.csv(\\.gz)?$", full.names = TRUE)
+models <- list(`Municipality median` = sales$time_effect, GAM = sales$gam)
+for (f in files) {
+  x <- read.csv(f)
+  for (m in setdiff(names(x), "row")) {
+    v <- rep(NA_real_, nrow(sales))
+    v[x$row] <- x[[m]]
+    models[[m]] <- v
+  }
+}
+in_training <- ave(seq_len(nrow(sales)), sales$id, FUN = length) > ave(seq_len(nrow(sales)), sales$id, sales$validation_set, FUN = length)
+
+compare <- bind_rows(lapply(names(models), function(m) {
+  e <- sales$log_price - models[[m]]
+  ok <- !is.na(e)
+  data.frame(model = m, sales = sum(ok), t(error_measures(e[ok])),
+             PM20_earlier_sale_known = error_measures(e[ok & in_training])[["PM20"]],
+             PM20_no_other_sale = error_measures(e[ok & !in_training])[["PM20"]],
+             completeness_LMAPE = (scores["naive", "LMAPE"] - mean(abs(e[ok]))) /
+               (scores["naive", "LMAPE"] - scores["perfect_lower_side", "LMAPE"]))
+}))
+save_table(compare, "model_comparison")
+```
+
+Three checks on what the models gain:
+
+- **By municipality type:** whether the gain comes where the GAM is weakest.
+- **On near-identical houses:** the limit is measured there and not extrapolated. A
+  model on the GAM's variables should stay above the limit. A model with more data
+  or earlier sales of the house may pass it.
+- **Does the error repeat?** The share of a model's squared error that the same
+  house has in both of two sales. The rest is noise and changes between the sales.
+  Models that use other sales of the house push it down by construction.
+
+```{r model checks}
+model_checks <- bind_rows(lapply(names(models), function(m) {
+  e <- sales$log_price - models[[m]]
+  if (anyNA(e)) return(NULL)
+  by_group <- tapply(abs(exp(-e) - 1) <= 0.2, sales$municipality_type, mean)
+  i <- nearest_alike$i
+  data.frame(model = m, removed_of_gam_mse = 1 - mean(e^2) / mean(sales$error^2), t(by_group), check.names = FALSE,
+             near_identical_removed = 1 - mean(e[i]^2) / mean(sales$error[i]^2),
+             near_identical_limit = 1 - mean(nearest_alike$d^2) / 2 / mean(sales$error[i]^2),
+             repeats = mean(e[pairs$row1] * e[pairs$row2]) / mean(c(e[pairs$row1], e[pairs$row2])^2))
+}))
+save_table(model_checks, "model_checks")
+```
+
+# 11. Held-out squares
+
+Whole 5 x 5 km squares held out, so no sale next door can help
+(`predictions.R squares`, `learning_curve.py squares`). The noise is the same, so
+the extra error is the value of nearby sales. The table compares both schemes.
+
+```{r squares}
+squares_files <- file.path(dir_out, c(sprintf("squares_gam_fold%d.csv", seq_len(N)), "squares_boosted.csv"))
+if (all(file.exists(squares_files))) {
+  square_gam <- bind_rows(lapply(squares_files[seq_len(N)], read.csv))
+  square_errors <- list(GAM = sales$log_price - square_gam$gam[match(seq_len(nrow(sales)), square_gam$row)],
+                        Boosted = sales$log_price - read.csv(squares_files[N + 1])$boosted)
+  random_errors <- list(GAM = sales$error, Boosted = sales$log_price - models[["boosted_gam_variables"]])
+  by_scheme <- function(errors, scheme) bind_rows(lapply(names(errors), function(m) {
+    e <- errors[[m]]
+    data.frame(held_out = scheme, model = m, t(error_measures(e)),
+               t(tapply(abs(exp(-e) - 1) <= 0.2, sales$municipality_type, mean)), check.names = FALSE)
+  }))
+  save_table(bind_rows(by_scheme(random_errors, "Single sales"), by_scheme(square_errors, "5 km squares")), "held_out_squares")
+}
+```
+
+# 12. Harder tests of other models
+
+Out-of-fold log predictions of any models under a harder test, such as sales in one
+year predicted from earlier sales only. One file per test in
+`output/paper3/hard_tests/*.csv(.gz)`, with a column `row` and one column per model;
+the column `gam` is the benchmark, if there is one. Logical and integer columns are ignored.
+
+```{r hard tests}
+files <- list.files(file.path(paper_output_dir("paper3"), "hard_tests"), "\\.csv(\\.gz)?$", full.names = TRUE)
+sold_before <- sales$sales_date_numeric > ave(sales$sales_date_numeric, sales$id, FUN = min)
+hard <- bind_rows(lapply(files, function(f) {
+  x <- read.csv(f)
+  columns <- setdiff(names(x)[sapply(x, is.double)], "row")
+  y <- sales$log_price[x$row]
+  before <- sold_before[x$row]
+  bind_rows(lapply(columns, function(m) {
+    e <- y - x[[m]]
+    ok <- !is.na(e)
+    data.frame(test = sub("\\.csv(\\.gz)?$", "", basename(f)), model = m, sales = sum(ok), t(error_measures(e[ok])),
+               PM20_not_sold_before = error_measures(e[ok & !before])[["PM20"]],
+               removed_of_gam_mse = if ("gam" %in% columns) 1 - mean(e[ok]^2) / mean((y - x$gam)[ok]^2) else NA)
+  }))
+}))
+if (nrow(hard) > 0) save_table(hard, "hard_tests")
+```
+
+```{r session}
+sessionInfo()
+```

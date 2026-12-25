@@ -20,6 +20,7 @@ R/                       shared code, sourced by the notebooks
   preprocess.R             transformation, imputation, sample split
   cv.R                     cross-validation folds
   fit.R                    fit_fold(), fit_ensemble()
+  noise.R                  noise estimators for Paper III
 data-raw/                dataset construction (scripts only)
   01_extract.R             internal extraction (= load_data.R)
   02_build_dataset.Rmd     builds data/model_dataset.rds (= Datasets.Rmd)
@@ -31,6 +32,10 @@ paper1-gam/              Paper I: GAMs for mass appraisal
 paper2-land/             Paper II: land mass appraisal
   analysis.Rmd             = Analysis_v2.Rmd
 paper3-accuracy/         Paper III: accuracy of hedonic models (work in progress)
+  predictions.R            out-of-fold predictions of Paper I's GAM (fast fit)
+  learning_curve.py        boosted trees on the GAM's variables, by sample size
+  noise.Rmd                noise in sale prices and the ceiling on accuracy
+  ml/                      boosted trees and a delta model against the GAM (Python, see its README)
   analysis.Rmd             setup/data + Section 5 of the original Analysis.Rmd
 paper5-uncertainty/      Paper V: how sure is a valuation, and the price of caution (outline)
 paper6-revaluation/      Paper VI: fresh, indexed or averaged values (outline, first script)
@@ -116,8 +121,13 @@ Paths use `here::here()`, so the notebooks also knit interactively from RStudio:
 3. **Paper II.** Knit `paper2-land/analysis.Rmd`. It reads Paper I's fitted
    models from `output/paper1/saved_files/models_gam2.rds`, so step 2 (or
    `Rscript run.R paper1-models`) must have run. Outputs go to `output/paper2/`.
-4. **Paper III.** `paper3-accuracy/analysis.Rmd` is work in progress; its
-   analysis chunks are `eval=FALSE`.
+4. **Paper III.** `Rscript paper3-accuracy/predictions.R` fits Paper I's GAM on
+   its four folds (about 20 minutes and 3 GB per fold). Run
+   `python paper3-accuracy/learning_curve.py` (optional, about 8 minutes). Then knit
+   `paper3-accuracy/noise.Rmd`, which takes about seven minutes
+   (`PAPER3_BOOTSTRAP` sets the number of bootstrap draws, default 200). Outputs
+   go to `output/paper3/`. `paper3-accuracy/analysis.Rmd` is the original sketch;
+   its analysis chunks are `eval=FALSE`, and `noise.Rmd` replaces its Section 3.2.
 
 Packages are not pinned yet (no `renv.lock`); `install_packages.R` installs
 current CRAN versions.
