@@ -126,3 +126,7 @@ current CRAN versions.
 
 Paper I-III use the original `model_dataset.rds`. The `_ny` variant built by
 `data-raw/experimental/` is experimental and not used by the papers.
+
+Paper IV (apartments and summer houses, plan and first tests) is in
+`paper4-property-types/`. It uses the unfiltered files in the same Zenodo record,
+and [its README](paper4-property-types/README.md) lists the scripts and how to run them.
