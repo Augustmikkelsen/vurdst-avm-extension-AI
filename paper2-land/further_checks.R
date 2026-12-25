@@ -116,6 +116,9 @@ if ("stock" %in% further_parts) {
                           "No spatial term, without house prices" = pick(0, FALSE), "No spatial term, with house prices" = pick(0, TRUE),
                           "Combination by distance" = add_outcome(blend(predictions, 0.25), lots_matched))
   further_stock <- stock_weighted(distance_models, pairs = list(c(2, 1), c(4, 3), c(6, 5), c(8, 7), c(9, 1), c(9, 2), c(9, 6), c(6, 1)))
+  # The distances of randomly held-out lots, for comparison with the stock
+  random_distance <- distance_models[[1]]$distance[distance_models[[1]]$design == "random"]
+  further_stock$bins <- cbind(random_lots_share = as.numeric(100 * prop.table(table(distance_bin(random_distance)))), further_stock$bins)
   print(further_stock, digits = 3)
   save_table(further_stock$accuracy, "further_stock_weighted")
   save_table(further_stock$gain, "further_stock_gain")
