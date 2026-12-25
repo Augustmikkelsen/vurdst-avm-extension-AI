@@ -10,7 +10,8 @@
 # Tables go to the output folder of Paper 2.
 #
 #   stock    further_stock_weighted.csv, further_stock_gain.csv, further_stock_sensitivity.csv,
-#            further_distance_bins.csv, further_gain_by_region.csv
+#            further_distance_bins.csv, further_gain_by_region.csv,
+#            further_elasticities.csv
 #            accuracy when the held-out lots are weighted so that their distances
 #            to other lot sales are those of the housing stock
 #   kriged   further_kriged_gain.csv, further_kriged_stock_*.csv, further_covariance.csv
@@ -166,6 +167,16 @@ if ("stock" %in% further_parts) {
   }))
   print(further_gain_by_region, digits = 3)
   save_table(further_gain_by_region, "further_gain_by_region")
+
+  # The elasticities of the log-linear curves, estimated on all lots
+  elasticity_of <- function(curve, terms) {
+    fit <- coef(fit_gamma(paste("price ~", terms, "+", lot_terms), lots_matched))
+    fit <- fit[grepl("^x$|:x$", names(fit))]
+    data.frame(curve = curve, region = ifelse(names(fit) == "x", "All", gsub("^m|:x$", "", names(fit))), elasticity = unname(fit))
+  }
+  further_elasticities <- rbind(elasticity_of("national", "x"), elasticity_of("regional levels", "m + x"), elasticity_of("regional levels and elasticities", "m + m:x"))
+  print(further_elasticities, digits = 3)
+  save_table(further_elasticities, "further_elasticities")
 }
 
 # ------------------------------------------------------------------------------
