@@ -18,6 +18,9 @@ authority. Results are not kept in the repository.
   only what it misses. The correction can be capped, for example at 10%.
 - **Explainable model.** Trees with at most two variables each, chosen by hand.
   Every value splits exactly into curves and two-way tables.
+- **Extended GAM.** Paper 1's GAM with curves for the surrounding housing stock and
+  open data, and effects that differ between municipalities
+  (`gam_folds.R <scheme> <fold> 1 extended`).
 - **Vacant lots.** Boosted trees with and without a price signal from house sales.
 
 Two rules keep the comparison honest. The delta model is trained on GAM

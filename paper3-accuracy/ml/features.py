@@ -301,6 +301,20 @@ def feature_sets(data):
             "open_data": registers + stock + maps}
 
 
+def extended_gam_variables(data):
+    """Extra variables of the extended GAM, transformed and cut at the 0.1% tails so that they suit smooths."""
+    out = data[["stock_living_space_15", "stock_living_space_100", "stock_living_space_sd100",
+                "stock_number_of_bathrooms_100", "stock_year_built_15", "stock_semi_100", "stock_brick_100",
+                "number_of_rooms", "above_500m"]].copy()
+    for c in ["stock_lot_size_15", "stock_lot_size_100", "stock_n_1000m", "stock_n_3000m", "n_place_5000",
+              "d_restaurant_20th", "footprint", "lot_built_area", "d_sea", "d_primary_road", "d_large_building",
+              "d_farmland"]:
+        out[c] = np.log1p(data[c])
+    for c in ["built_density_1000", "slope"]:
+        out[c] = np.log(data[c] + 0.001)
+    return out.clip(out.quantile(0.001), out.quantile(0.999), axis=1).round(6)
+
+
 def build(kind, folds_file):
     raw = pd.read_csv(DIR / "raw.csv", low_memory=False)
     sales = raw[raw["type"] == kind].reset_index(drop=True)
@@ -320,6 +334,7 @@ def main():
         return
     data = build("Property sale", "property_sales.csv")
     data.to_parquet(DIR / "features.parquet")
+    extended_gam_variables(data).to_csv(DIR / "gam_variables.csv", index=False)
     print(data.shape, {k: len(v) for k, v in feature_sets(data).items()})
 
 

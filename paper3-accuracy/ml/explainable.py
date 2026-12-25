@@ -52,6 +52,13 @@ def predict(models, x):
     return sum(m.predict(x[VARIABLES]) for m in models)
 
 
+def predict_smooth(models, x, steps=(-8, -5, -2.5, 0, 2.5, 5, 8)):
+    """The mean value over nearby living spaces (m2). It removes the jumps in that curve and still splits exactly."""
+    values = [predict(models, x.assign(living_space=x["living_space"] + s,
+                                       relative_living_space=x["relative_living_space"] + s)) for s in steps]
+    return np.mean(values, 0)
+
+
 def _leaves(node, used=()):
     if "split_index" not in node:
         yield node.get("leaf_index", 0), node["leaf_value"], node.get("leaf_count", 1), used
