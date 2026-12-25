@@ -553,6 +553,68 @@ colnames(completeness) <- c("completeness_all_pairs", "completeness_lower_side")
 save_table(data.frame(measure = colnames(scores), t(scores), completeness), "completeness")
 ```
 
+## 8.1 How firm is the ceiling?
+
+The ceiling is only as good as the noise estimate, so it is tested in four ways.
+
+```{r ceiling simulation}
+# (1) Known noise with heavy tails: does the method find the right ceiling?
+# Per scenario: 90% of sales have an SD of 5%, 10% an SD of 20%. `improved` is the
+# share of pairs with an unregistered improvement, `shared` the correlation between
+# the errors of a house's two sales.
+draw_noise <- function(n) rnorm(n) * ifelse(runif(n) < 0.1, 0.20, 0.05)
+recover_ceiling <- function(improved, shared) {
+  p <- pairs[sample.int(nrow(pairs), 8000), ]
+  common <- draw_noise(nrow(p))
+  # a share of the second errors are copies of the first, so the distribution is kept
+  e1 <- draw_noise(nrow(p))
+  e2 <- ifelse(runif(nrow(p)) < shared, e1, common)
+  p$d <- e2 - e1 + rnorm(nrow(p), 0, 0.04 * sqrt(p$gap)) + rbinom(nrow(p), 1, improved) * abs(rnorm(nrow(p), 0.2, 0.2))
+  p <- centre(p)
+  lower <- mirror_lower_side(p)
+  c(all_pairs = perfect_accuracy(fit_noise_mixture(p$d, p$gap))[["PM20"]],
+    lower_side = perfect_accuracy(fit_noise_mixture(lower$d, lower$gap))[["PM20"]])
+}
+set.seed(2)
+true_PM20 <- mean(abs(exp(-draw_noise(1e6)) - 1) <= 0.2)
+recovery <- bind_rows(lapply(list(c(0, 0), c(0.1, 0), c(0.2, 0), c(0, 0.3), c(0.1, 0.3)), function(s) {
+  r <- replicate(3, recover_ceiling(s[1], s[2]))
+  data.frame(improved = s[1], shared = s[2], true_PM20 = true_PM20, t(rowMeans(r)))
+}))
+save_table(recovery, "ceiling_recovery")
+```
+
+```{r ceiling sensitivity}
+# (2) If the errors of two sales of a house have the correlation r, the difference
+# shows only the share 1 - r of the variance. Noise is scaled up accordingly.
+fits <- lapply(cells, function(p) {
+  lower <- mirror_lower_side(p)
+  list(all_pairs = fit_noise_mixture(p$d, p$gap), lower_side = fit_noise_mixture(lower$d, lower$gap))
+})
+scaled_ceiling <- function(which, factor) {
+  sum(weights * vapply(fits, function(f) { m <- f[[which]]; m$sd <- m$sd * factor; perfect_accuracy(m)[["PM20"]] }, 0))
+}
+total_sd <- function(which) sqrt(sum(weights * vapply(fits, function(f) sum(f[[which]]$prob * f[[which]]$sd^2), 0)))
+shared <- expand.grid(correlation = c(0, 0.25, 0.5, 0.75), estimate = c("all_pairs", "lower_side"), stringsAsFactors = FALSE)
+shared$noise_sd <- mapply(function(r, w) total_sd(w) / sqrt(1 - r), shared$correlation, shared$estimate)
+shared$PM20 <- mapply(function(r, w) scaled_ceiling(w, 1 / sqrt(1 - r)), shared$correlation, shared$estimate)
+save_table(shared, "ceiling_shared_errors")
+
+# How many times larger the noise would have to be for a perfect valuation to score
+# no better than 90%, 80% and the GAM
+break_even <- expand.grid(PM20 = c(0.9, 0.8, mean(abs(exp(-sales$error) - 1) <= 0.2)), estimate = c("all_pairs", "lower_side"), stringsAsFactors = FALSE)
+break_even$times_larger <- mapply(function(target, w) uniroot(function(k) scaled_ceiling(w, k) - target, c(0.1, 60))$root, break_even$PM20, break_even$estimate)
+break_even$noise_sd <- mapply(function(k, w) k * total_sd(w), break_even$times_larger, break_even$estimate)
+save_table(break_even, "ceiling_break_even")
+
+# (3) Near-identical neighbours have different owners, so nothing is shared between
+# the two sales of one house. Their ceiling, weighted to the types of all sales.
+type_share <- prop.table(table(sales$municipality_type))
+by_type_ceiling <- neighbour_noise[match(names(type_share), neighbour_noise$group), ]
+save_table(data.frame(all_sales_PM20 = sum(type_share * by_type_ceiling$PM20),
+                      all_sales_sd = sqrt(sum(type_share * by_type_ceiling$sd^2))), "ceiling_neighbours_weighted")
+```
+
 # 9. The previous sale as information
 
 If the GAM's error on a house repeats itself, the last price of the house says
