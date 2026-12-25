@@ -9,6 +9,7 @@
 #   Rscript run.R paper2-all            # knit Paper 2 with all land models and checks
 #   Rscript run.R paper2-matched        # Paper 2's matched experiment and standard house (Sections 11 and 12)
 #   Rscript run.R paper2-overlap        # overlap checks on top of the matched experiment (Section 13)
+#   Rscript run.R paper2-extended       # extended land model and teardown sales (not used in Paper 2)
 #   Rscript run.R paper1                # knit the full Paper 1 notebook (slow)
 #   Rscript run.R paper1-models paper2 --force   # refit even if models exist
 #
@@ -32,6 +33,10 @@
 #                  cached standardized values (ev_lots__*.rds).
 #   paper2-overlap Runs Section 13 (repeated lot sales and later house sales on the
 #                  same property) after the chunks of Section 11.1 it builds on.
+#
+#   paper2-extended Runs paper2-land/land_model_extended.R: an extended land model and
+#                  the teardown sales. Not part of Paper 2 and changes none of its
+#                  files. Writes to output/paper2/extended.
 #
 # Environment variables
 #   AVM_WORKERS         Number of folds fitted in parallel (default 4). Each fold
@@ -65,7 +70,7 @@ force <- "--force" %in% args
 targets <- setdiff(args, "--force")
 if (length(targets) == 0) targets <- c("paper1-models", "paper2")
 
-valid <- c("paper1-models", "paper1", "paper2", "paper2-all", "paper2-matched", "paper2-overlap")
+valid <- c("paper1-models", "paper1", "paper2", "paper2-all", "paper2-matched", "paper2-overlap", "paper2-extended")
 if (!all(targets %in% valid)) stop("Unknown target(s): ", paste(setdiff(targets, valid), collapse = ", "),
                                    ". Valid targets: ", paste(valid, collapse = ", "))
 
@@ -186,6 +191,23 @@ run_paper2_overlap <- function() {
                     "Overlap buffers", "Overlap views"))
 }
 
+# Extended land model and teardown sales. Not part of Paper 2: it has its own
+# output folder and cache, and fits its own fast property model.
+run_paper2_extended <- function() {
+  # Put PAPER2_OUTPUT back afterwards, so that a later Paper 2 target in the same
+  # call does not write to this folder
+  old_output <- Sys.getenv("PAPER2_OUTPUT", NA)
+  on.exit(if (is.na(old_output)) Sys.unsetenv("PAPER2_OUTPUT") else Sys.setenv(PAPER2_OUTPUT = old_output), add = TRUE)
+  Sys.setenv(PAPER2_OUTPUT = Sys.getenv("PAPER2_EXTENDED_OUTPUT", "extended"))
+  dir_paper2 <- file.path(root, "output", "paper2")
+  dir.create(dir_paper2, recursive = TRUE, showWarnings = FALSE)
+  old_wd <- setwd(dir_paper2)
+  on.exit(setwd(old_wd), add = TRUE)
+  run_chunks(file.path(root, "paper2-land", "analysis.Rmd"),
+             c("paths", "setup", "Load and preprocess", "Cross-validation folds", "Prediction helpers", "Standardization"))
+  sys.source(file.path(root, "paper2-land", "land_model_extended.R"), envir = globalenv())
+}
+
 knit_notebook <- function(rmd, paper) {
   out_dir <- file.path(root, "output", paper)
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
@@ -206,6 +228,7 @@ for (target in targets) {
          "paper1" = knit_notebook("paper1-gam/analysis.Rmd", "paper1"),
          "paper2-matched" = run_paper2_matched(),
          "paper2-overlap" = run_paper2_overlap(),
+         "paper2-extended" = run_paper2_extended(),
          "paper2" = ,
          "paper2-all" = {
            if (!file.exists(file.path(root, "output", "paper1", "saved_files", "models_gam2.rds"))) {
