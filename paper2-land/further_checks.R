@@ -14,7 +14,8 @@
 #            further_elasticities.csv
 #            accuracy when the held-out lots are weighted so that their distances
 #            to other lot sales are those of the housing stock
-#   kriged   further_kriged_gain.csv, further_kriged_stock_*.csv, further_covariance.csv
+#   kriged   further_kriged_gain.csv, further_kriged_common.csv,
+#            further_kriged_stock_*.csv, further_covariance.csv
 #            the gain from house prices when the residuals of both versions are
 #            also interpolated from nearby lot sales
 #   pooled   further_pooled.csv
@@ -25,14 +26,17 @@
 #   houses   further_house_models.csv
 #            the curve with standard-house prices from other house price models,
 #            if data/standard_house_on_lots.csv.gz exists
+#   learners further_learners.csv
+#            the gain from house prices when lot prices are modelled with a
+#            random forest or boosted trees (packages ranger and gbm)
 #
 # PAPER2_FURTHER_PARTS selects parts, for example "stock,kriged".
 # ------------------------------------------------------------------------------
 
 for (f in c("matched_experiment.R", "local_kriging.R", "land_model_extended.R")) source(here::here("R", f), local = globalenv())
 
-further_parts <- strsplit(Sys.getenv("PAPER2_FURTHER_PARTS", "stock,kriged,pooled,halves,houses"), ",")[[1]]
-stopifnot(all(further_parts %in% c("stock", "kriged", "pooled", "halves", "houses")))
+further_parts <- strsplit(Sys.getenv("PAPER2_FURTHER_PARTS", "stock,kriged,pooled,halves,houses,learners"), ",")[[1]]
+stopifnot(all(further_parts %in% c("stock", "kriged", "pooled", "halves", "houses", "learners")))
 
 designs <- c("random", "development", "municipality")
 splits_designs <- unlist(lapply(designs, outer_splits, data = lots_matched), recursive = FALSE)
@@ -229,6 +233,28 @@ if ("kriged" %in% further_parts) {
   }) %>% mutate(sd_total = sqrt(s1 + s2 + nugget), sd_nugget = sqrt(nugget))
   print(further_covariance, digits = 3)
   save_table(further_covariance, "further_covariance")
+
+  # The same gain when both versions use one covariance, estimated on all lots
+  # for the version with EV_S
+  run_kriged_common <- function(split, detail = c(25, 400)) {
+    training <- lots_matched[split$training, ]; test <- lots_matched[split$test, ]
+    common <- further_covariance[c("k", kriging_names)]
+    cached(paste0("further_kriged_common_", split$key, "__", input_fingerprint(matched_data(training), matched_data(test), detail, common, code = kriged_code)), {
+      grid <- expand.grid(with_ev = c(FALSE, TRUE), k = detail)
+      with_identifiers(do.call(rbind, lapply(seq_len(nrow(grid)), function(i) {
+        model <- fit_gamma(matched_formula(training, grid$k[i], grid$with_ev[i]), training)
+        residual <- log(training$price / predict_response(model, training))
+        inside <- clamp_areas(test, training)
+        centre <- median(residual)
+        correction <- centre + predict_residual(training, residual - centre, inside, unlist(common[common$k == grid$k[i], kriging_names]))$residual
+        data.frame(row = test$row, model = "matched", k = grid$k[i], with_ev = grid$with_ev[i],
+                   prediction = predict_response(model, inside) * exp(correction))
+      })), split)
+    })
+  }
+  further_kriged_common <- gain_by(run_further(splits_designs, run_kriged_common), c("design", "k"))
+  print(further_kriged_common[c("design", "k", "without", "with", "gain", "lower", "upper")], digits = 3)
+  save_table(further_kriged_common, "further_kriged_common")
 }
 
 # ------------------------------------------------------------------------------
@@ -386,4 +412,48 @@ if ("houses" %in% further_parts && file.exists(file_house_models)) {
   })) %>% rename(main = without, other = with)
   print(further_house_models[c("design", "model", "x", "main", "other", "gain", "lower", "upper")], digits = 3, row.names = FALSE)
   save_table(further_house_models, "further_house_models")
+}
+
+# ------------------------------------------------------------------------------
+# Lot prices modelled with tree-based learners
+# ------------------------------------------------------------------------------
+
+# The matched comparison with other models of lot prices. Both versions know the
+# region, the date, the lot, the amenities and the coordinates, and the settings
+# are fixed in advance. The buffers are those of 5 km.
+learner_packages <- c("ranger", "gbm")
+has_learners <- all(vapply(learner_packages, requireNamespace, logical(1), quietly = TRUE))
+if ("learners" %in% further_parts && !has_learners) message("Packages ranger and gbm are needed; the part 'learners' is skipped")
+if ("learners" %in% further_parts && has_learners) {
+
+  learner_variables <- c("m", "t", "floor_area", "rest_area", "coverage_missing", amenity_variables, "east", "north")
+  predict_forest <- function(training, test, variables) {
+    fit <- ranger::ranger(y = log(training$price), x = training[variables], num.trees = 500, seed = 1, num.threads = 1,
+                          respect.unordered.factors = "order")
+    exp(predict(fit, test[variables], num.threads = 1)$predictions)
+  }
+  predict_boosted <- function(training, test, variables) {
+    set.seed(1)
+    training$log_price <- log(training$price)
+    fit <- gbm::gbm(reformulate(variables, "log_price"), data = training, distribution = "laplace", n.trees = 600,
+                    interaction.depth = 6, shrinkage = 0.05, bag.fraction = 0.6, n.minobsinnode = 10, n.cores = 1)
+    exp(predict(fit, test, n.trees = 600))
+  }
+  run_learners <- function(split) {
+    training <- lots_matched[split$training, ]; test <- lots_matched[split$test, ]
+    cached(paste0("further_learners_", split$key, "__", input_fingerprint(matched_data(training), matched_data(test), learner_variables,
+                                                                          code = c("predict_forest", "predict_boosted"))), {
+      grid <- expand.grid(with_ev = c(FALSE, TRUE), learner = c("forest", "boosted"), stringsAsFactors = FALSE)
+      with_identifiers(do.call(rbind, lapply(seq_len(nrow(grid)), function(i) {
+        learn <- if (grid$learner[i] == "forest") predict_forest else predict_boosted
+        data.frame(row = test$row, model = "matched", learner = grid$learner[i], with_ev = grid$with_ev[i],
+                   prediction = learn(training, test, c(learner_variables, if (grid$with_ev[i]) "x")))
+      })), split)
+    })
+  }
+
+  splits_learners <- c(splits_designs, Filter(function(s) s$info$radius == 5, splits_buffers))
+  further_learners <- gain_by(run_further(splits_learners, run_learners), c("design", "learner"))
+  print(further_learners[c("design", "learner", "n", "without", "with", "gain", "lower", "upper")], digits = 3)
+  save_table(further_learners, "further_learners")
 }
