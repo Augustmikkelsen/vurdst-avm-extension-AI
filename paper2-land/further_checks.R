@@ -138,6 +138,11 @@ if ("stock" %in% further_parts) {
   further_stock_sensitivity <- bind_rows(lapply(versions, function(v) {
     cbind(v$gain, without = v$accuracy$pm20[1], with = v$accuracy$pm20[2:3])
   }), .id = "weights")
+  # The blend with other ranges
+  further_stock_sensitivity <- bind_rows(further_stock_sensitivity, lapply(c(0.1, 0.5, 1, 2), function(range) {
+    v <- stock_weighted(c(chosen[1], list("Combination by distance" = add_outcome(blend(predictions, range), lots_matched))), list(c(2, 1)))
+    cbind(weights = paste("range", range, "km"), v$gain, without = v$accuracy$pm20[1], with = v$accuracy$pm20[2])
+  }))
   print(further_stock_sensitivity, digits = 3)
   save_table(further_stock_sensitivity, "further_stock_sensitivity")
 
