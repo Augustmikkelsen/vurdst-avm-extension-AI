@@ -9,7 +9,8 @@
 # first. Every fit is cached, so an interrupted run continues where it stopped.
 # Tables go to the output folder of Paper 2.
 #
-#   stock    further_stock_weighted.csv, further_stock_gain.csv, further_distance_bins.csv
+#   stock    further_stock_weighted.csv, further_stock_gain.csv, further_stock_sensitivity.csv,
+#            further_distance_bins.csv
 #            accuracy when the held-out lots are weighted so that their distances
 #            to other lot sales are those of the housing stock
 #   kriged   further_kriged_gain.csv, further_kriged_stock_*.csv, further_covariance.csv
@@ -63,30 +64,28 @@ with_identifiers <- function(out, split) {
 distance_breaks <- c(0, 0.1, 0.2, 0.5, 1, 2, 5, Inf)
 distance_bin <- function(d) cut(d, distance_breaks, include.lowest = TRUE)
 
-stock_share <- local({
-  stock_km <- data.frame(east = dataset_properties$coordinate_east / 1000, north = dataset_properties$coordinate_north / 1000)
-  prop.table(table(distance_bin(nearest_distance(lots_matched, stock_km))))
-})
+stock_distance <- nearest_distance(lots_matched, data.frame(east = dataset_properties$coordinate_east / 1000, north = dataset_properties$coordinate_north / 1000))
+stock_share <- prop.table(table(distance_bin(stock_distance)))
 
 # Weighted accuracy of several models on the same predictions. `models` is a
 # named list of data frames with `id`, `hit`, `log_error` and, in the first of
 # them, `distance` and `municipality`. `pairs` gives the models to compare, as
-# column numbers. The bootstrap resamples whole municipalities.
-stock_weighted <- function(models, pairs, draws = 999, seed = 6) {
+# column numbers. The bootstrap resamples whole municipalities. The weights are
+# `share`, one for each level of `bin`, the group of every prediction.
+stock_weighted <- function(models, pairs, bin = distance_bin(models[[1]]$distance), share = stock_share, draws = 999, seed = 6) {
   id <- models[[1]]$id
   stopifnot(!anyDuplicated(id))
   hit <- sapply(models, function(p) p$hit[match(id, p$id)])
   error <- sapply(models, function(p) p$log_error[match(id, p$id)])
-  bin <- distance_bin(models[[1]]$distance)
   town <- factor(models[[1]]$municipality)
-  stopifnot(!anyNA(hit), !anyNA(error), !anyNA(bin))
+  stopifnot(!anyNA(hit), !anyNA(error), !anyNA(bin), identical(levels(bin), names(share)))
   # Sums by distance and municipality, so that a draw is a weighted sum
   count <- table(bin, town)
   weighted <- function(value) {
     sums <- lapply(seq_len(ncol(value)), function(j) xtabs(value[, j] ~ bin + town))
     function(weight) {
       n <- drop(count %*% weight)
-      vapply(sums, function(s) sum(stock_share * drop(s %*% weight) / n), numeric(1))
+      vapply(sums, function(s) sum(share * drop(s %*% weight) / n), numeric(1))
     }
   }
   hit_with <- weighted(hit); error_with <- weighted(error)
@@ -99,7 +98,7 @@ stock_weighted <- function(models, pairs, draws = 999, seed = 6) {
        gain = do.call(rbind, lapply(pairs, function(p) {
          data.frame(model = names(models)[p[1]], against = names(models)[p[2]], gain = estimate[p[1]] - estimate[p[2]], t(limits(boot[p[1], ] - boot[p[2], ])))
        })),
-       bins = data.frame(distance = levels(bin), stock_share = as.numeric(100 * stock_share), predictions = as.integer(table(bin)),
+       bins = data.frame(distance = levels(bin), stock_share = as.numeric(100 * share), predictions = as.integer(table(bin)),
                          municipalities = rowSums(count > 0), apply(hit, 2, function(h) tapply(h, bin, mean)), check.names = FALSE, row.names = NULL))
 }
 
@@ -121,6 +120,23 @@ if ("stock" %in% further_parts) {
   save_table(further_stock$accuracy, "further_stock_weighted")
   save_table(further_stock$gain, "further_stock_gain")
   save_table(further_stock$bins, "further_distance_bins")
+
+  # Other weights and predictions: without the municipality design, and weights
+  # by municipality type and three groups of distance
+  chosen <- distance_models[c("Detailed, without house prices", "Coarse, with house prices", "Combination by distance")]
+  no_municipality <- lapply(chosen, function(p) p[p$design != "municipality", ])
+  by_type <- function(type, d) factor(paste(type, cut(d, c(0, 0.5, 2, Inf), include.lowest = TRUE)))
+  type_share <- prop.table(table(by_type(dataset_properties$municipality_type, stock_distance)))
+  type_bin <- function(p) by_type(lots_matched$m[p$row], p$distance)
+  versions <- list("main" = stock_weighted(chosen, list(c(2, 1), c(3, 1))),
+                   "without the municipality design" = stock_weighted(no_municipality, list(c(2, 1), c(3, 1))),
+                   "by region and distance" = stock_weighted(chosen, list(c(2, 1), c(3, 1)), type_bin(chosen[[1]]), type_share),
+                   "by region and distance, without the municipality design" = stock_weighted(no_municipality, list(c(2, 1), c(3, 1)), type_bin(no_municipality[[1]]), type_share))
+  further_stock_sensitivity <- bind_rows(lapply(versions, function(v) {
+    cbind(v$gain, without = v$accuracy$pm20[1], with = v$accuracy$pm20[2:3])
+  }), .id = "weights")
+  print(further_stock_sensitivity, digits = 3)
+  save_table(further_stock_sensitivity, "further_stock_sensitivity")
 }
 
 # ------------------------------------------------------------------------------
