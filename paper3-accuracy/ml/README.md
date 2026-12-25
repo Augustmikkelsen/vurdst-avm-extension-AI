@@ -16,6 +16,8 @@ authority. Results are not kept in the repository.
   the first step's errors on nearby sales and on other sales of the same house.
 - **Delta model.** Boosted trees that start from the GAM's prediction and learn
   only what it misses. The correction can be capped, for example at 10%.
+- **Explainable model.** Trees with at most two variables each, chosen by hand.
+  Every value splits exactly into curves and two-way tables.
 - **Vacant lots.** Boosted trees with and without a price signal from house sales.
 
 Two rules keep the comparison honest. The delta model is trained on GAM
@@ -45,6 +47,7 @@ done
 python paper3-accuracy/ml/run_experiments.py information
 python paper3-accuracy/ml/run_experiments.py scratch
 python paper3-accuracy/ml/run_experiments.py delta
+python paper3-accuracy/ml/explainable.py paper1
 python paper3-accuracy/ml/lots.py
 ```
 
@@ -61,6 +64,9 @@ for f in 0 1 2; do                        # 2023 from earlier sales only
 done
 python paper3-accuracy/ml/run_experiments.py hard fwd2023
 ```
+
+`explainable.py block5km` and `explainable.py fwd2023` run the same tests. They need
+no GAM fits.
 
 A GAM fit takes 10 to 20 minutes and up to 3 GB on one core. A boosted model
 takes a few minutes on four cores. Output goes to `output/paper3/ml/`, which is
