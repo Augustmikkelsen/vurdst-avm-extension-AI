@@ -145,13 +145,15 @@ exceeds_property <- function(values, stock) {
 }
 
 # Land values of the stock from the matched model of Section 11 with and without
-# EV_S, at the same spatial detail in both arms, fitted to all lots
+# EV_S, at the same spatial detail in both arms, fitted to all lots. The
+# prediction is exact: with discrete = TRUE, mgcv rounds the coordinates of a
+# large block of properties to a grid of 100 by 100 points, about 4 km apart.
 stock_matched_values <- function(lots, stock, k) {
   fingerprint <- input_fingerprint(matched_data(lots), matched_data(stock), k)
-  cached(sprintf("house_stock_matched_k%d__%s", k, fingerprint), {
+  cached(sprintf("house_stock_matched_exact_k%d__%s", k, fingerprint), {
     value <- function(with_ev) {
       model <- fit_gamma(matched_formula(lots, k, with_ev), lots)
-      as.numeric(predict(model, stock, type = "response", discrete = TRUE, block.size = 50000))
+      as.numeric(predict(model, stock, type = "response", discrete = FALSE, block.size = 50000))
     }
     data.frame(with = value(TRUE), without = value(FALSE))
   })
