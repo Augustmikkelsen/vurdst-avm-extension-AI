@@ -15,7 +15,8 @@
 #            accuracy when the held-out lots are weighted so that their distances
 #            to other lot sales are those of the housing stock
 #   kriged   further_kriged_gain.csv, further_kriged_common.csv,
-#            further_kriged_stock_*.csv, further_covariance.csv
+#            further_kriged_centred.csv, further_kriged_convergence.csv,
+#            further_kriged_stock_*.csv, further_covariance.csv (in-sample)
 #            the gain from house prices when the residuals of both versions are
 #            also interpolated from nearby lot sales
 #   pooled   further_pooled.csv
@@ -79,7 +80,8 @@ stock_share <- prop.table(table(distance_bin(stock_distance)))
 # `share`, one for each level of `bin`, the group of every prediction.
 stock_weighted <- function(models, pairs, bin = distance_bin(models[[1]]$distance), share = stock_share, draws = 999, seed = 6) {
   id <- models[[1]]$id
-  stopifnot(!anyDuplicated(id))
+  # Every model must predict exactly the same held-out sales, once each
+  for (p in models) stopifnot(!anyDuplicated(p$id), length(p$id) == length(id), setequal(p$id, id))
   hit <- sapply(models, function(p) p$hit[match(id, p$id)])
   error <- sapply(models, function(p) p$log_error[match(id, p$id)])
   town <- factor(models[[1]]$municipality)
@@ -96,12 +98,19 @@ stock_weighted <- function(models, pairs, bin = distance_bin(models[[1]]$distanc
   hit_with <- weighted(hit); error_with <- weighted(error)
   set.seed(seed)
   boot <- replicate(draws, hit_with(tabulate(sample(nlevels(town), replace = TRUE), nlevels(town))))
-  limits <- function(x) setNames(quantile(x, c(0.025, 0.975), names = FALSE, na.rm = TRUE), c("lower", "upper"))
+  # A draw without any municipality that has predictions in some distance band
+  # cannot be weighted to the stock. Such draws are left out of the intervals
+  # and counted in the column `invalid_draws`.
+  invalid <- colSums(!is.finite(boot)) > 0
+  boot <- boot[, !invalid, drop = FALSE]
+  limits <- function(x) setNames(quantile(x, c(0.025, 0.975), names = FALSE), c("lower", "upper"))
   all_towns <- rep(1, nlevels(town))
   estimate <- hit_with(all_towns)
-  list(accuracy = data.frame(model = names(models), pm20 = estimate, lmape = error_with(all_towns), t(apply(boot, 1, limits))),
+  list(accuracy = data.frame(model = names(models), pm20 = estimate, lmape = error_with(all_towns), t(apply(boot, 1, limits)),
+                             draws = ncol(boot), invalid_draws = sum(invalid)),
        gain = do.call(rbind, lapply(pairs, function(p) {
-         data.frame(model = names(models)[p[1]], against = names(models)[p[2]], gain = estimate[p[1]] - estimate[p[2]], t(limits(boot[p[1], ] - boot[p[2], ])))
+         data.frame(model = names(models)[p[1]], against = names(models)[p[2]], gain = estimate[p[1]] - estimate[p[2]], t(limits(boot[p[1], ] - boot[p[2], ])),
+                    draws = ncol(boot), invalid_draws = sum(invalid))
        })),
        bins = data.frame(distance = levels(bin), stock_share = as.numeric(100 * share), predictions = as.integer(table(bin)),
                          municipalities = rowSums(count > 0), apply(hit, 2, function(h) tapply(h, bin, mean)), check.names = FALSE, row.names = NULL))
@@ -198,7 +207,13 @@ if ("kriged" %in% further_parts) {
       grid <- expand.grid(with_ev = c(FALSE, TRUE), k = detail)
       with_identifiers(do.call(rbind, lapply(seq_len(nrow(grid)), function(i) {
         fit <- fit_kriged(matched_formula(training, grid$k[i], grid$with_ev[i]), training)
-        data.frame(row = test$row, model = "matched", k = grid$k[i], with_ev = grid$with_ev[i], prediction = predict_kriged(fit, test)$kriged)
+        p <- predict_kriged(fit, test)
+        # "centred": the lot model shifted by the median training residual, without
+        # the local correction, to which the kriged prediction reverts far from
+        # other lot sales
+        data.frame(row = test$row, model = rep(c("matched", "centred"), each = nrow(test)), k = grid$k[i], with_ev = grid$with_ev[i],
+                   prediction = c(p$kriged, p$model * exp(fit$centre)),
+                   converged = attr(fit$covariance, "fit")[["convergence"]] == 0)
       })), split)
     })
   }
@@ -216,6 +231,18 @@ if ("kriged" %in% further_parts) {
   print(further_kriged_gain[c("design", "k", "n", "without", "with", "gain", "lower", "upper")], digits = 3)
   save_table(further_kriged_gain, "further_kriged_gain")
 
+  # The same comparison without the local correction (the median-centred lot
+  # model alone), and how often the covariance fit reached its tolerance
+  centred <- kriged %>% filter(model == "centred") %>% mutate(model = "matched")
+  further_kriged_centred <- gain_by(centred, c("design", "k"))
+  print(further_kriged_centred[c("design", "k", "n", "without", "with", "gain", "lower", "upper")], digits = 3)
+  save_table(further_kriged_centred, "further_kriged_centred")
+  further_kriged_convergence <- kriged %>% filter(model == "matched") %>% distinct(design, fold, radius, k, with_ev, converged) %>%
+                                count(design, k, with_ev, converged)
+  print(further_kriged_convergence)
+  save_table(further_kriged_convergence, "further_kriged_convergence")
+  kriged <- kriged %>% filter(model == "matched")
+
   pick <- function(detail, ev) kriged[kriged$k == detail & kriged$with_ev == ev, ]
   further_kriged_stock <- stock_weighted(list("Coarse, without house prices" = pick(25, FALSE), "Coarse, with house prices" = pick(25, TRUE),
                                               "Detailed, without house prices" = pick(400, FALSE), "Detailed, with house prices" = pick(400, TRUE)),
@@ -225,7 +252,8 @@ if ("kriged" %in% further_parts) {
   save_table(further_kriged_stock$gain, "further_kriged_stock_gain")
 
   # Residual variance by source. The nugget is the variation between lots sold
-  # at the same place and time.
+  # at the same place and time. Estimated on all lots, so this table is an
+  # in-sample description; no prediction uses it.
   further_covariance <- cached(paste0("further_covariance__", input_fingerprint(matched_data(lots_matched), code = kriged_code)), {
     do.call(rbind, lapply(c(0, 25, 400), function(k) {
       cbind(k = k, as.data.frame(as.list(fit_kriged(matched_formula(lots_matched, k, TRUE), lots_matched)$covariance)))
@@ -234,21 +262,26 @@ if ("kriged" %in% further_parts) {
   print(further_covariance, digits = 3)
   save_table(further_covariance, "further_covariance")
 
-  # The same gain when both versions use one covariance, estimated on all lots
-  # for the version with EV_S
+  # The same gain when both versions use one covariance. The covariance is
+  # estimated in each split on the training lots only, from the residuals of
+  # the version with EV_S, and then used for both versions on that split's test
+  # lots. (Until 26 December it was estimated once on all lots, test lots
+  # included.)
   run_kriged_common <- function(split, detail = c(25, 400)) {
     training <- lots_matched[split$training, ]; test <- lots_matched[split$test, ]
-    common <- further_covariance[c("k", kriging_names)]
-    cached(paste0("further_kriged_common_", split$key, "__", input_fingerprint(matched_data(training), matched_data(test), detail, common, code = kriged_code)), {
-      grid <- expand.grid(with_ev = c(FALSE, TRUE), k = detail)
-      with_identifiers(do.call(rbind, lapply(seq_len(nrow(grid)), function(i) {
-        model <- fit_gamma(matched_formula(training, grid$k[i], grid$with_ev[i]), training)
-        residual <- log(training$price / predict_response(model, training))
-        inside <- clamp_areas(test, training)
-        centre <- median(residual)
-        correction <- centre + predict_residual(training, residual - centre, inside, unlist(common[common$k == grid$k[i], kriging_names]))$residual
-        data.frame(row = test$row, model = "matched", k = grid$k[i], with_ev = grid$with_ev[i],
-                   prediction = predict_response(model, inside) * exp(correction))
+    cached(paste0("further_kriged_common_training_", split$key, "__", input_fingerprint(matched_data(training), matched_data(test), detail, code = kriged_code)), {
+      inside <- clamp_areas(test, training)
+      with_identifiers(do.call(rbind, lapply(detail, function(k) {
+        models <- lapply(c(FALSE, TRUE), function(ev) fit_gamma(matched_formula(training, k, ev), training))
+        residuals <- lapply(models, function(m) log(training$price / predict_response(m, training)))
+        common <- fit_residual_covariance(training, residuals[[2]] - median(residuals[[2]]))
+        do.call(rbind, lapply(1:2, function(a) {
+          centre <- median(residuals[[a]])
+          correction <- centre + predict_residual(training, residuals[[a]] - centre, inside, common)$residual
+          data.frame(row = test$row, model = "matched", k = k, with_ev = a == 2,
+                     prediction = predict_response(models[[a]], inside) * exp(correction),
+                     converged = attr(common, "fit")[["convergence"]] == 0)
+        }))
       })), split)
     })
   }
@@ -388,11 +421,21 @@ if ("halves" %in% further_parts) {
 # One column of log standard-house prices per model, one row per lot sale
 file_house_models <- file.path(dir_data, "standard_house_on_lots.csv.gz")
 
-if ("houses" %in% further_parts && !file.exists(file_house_models)) message(file_house_models, " not found; the part 'houses' is skipped")
+# Skipped with a message when the file is missing, unless the part was asked
+# for by name in PAPER2_FURTHER_PARTS: then the run stops.
+if ("houses" %in% further_parts && !file.exists(file_house_models)) {
+  if (nzchar(Sys.getenv("PAPER2_FURTHER_PARTS"))) stop(file_house_models, " not found, and the part 'houses' was asked for")
+  message(file_house_models, " not found; the part 'houses' is skipped")
+}
 if ("houses" %in% further_parts && file.exists(file_house_models)) {
 
   other_x <- read.csv(file_house_models)
-  stopifnot(identical(as.numeric(other_x$row), as.numeric(lots_matched$row)))
+  # One row per lot sale, in the order of lots_matched. If the file carries a
+  # transaction key, it must match too.
+  stopifnot(nrow(other_x) == nrow(lots_matched), identical(as.numeric(other_x$row), as.numeric(lots_matched$row)),
+            is.null(other_x$transaction_key) || identical(other_x$transaction_key, lots_matched$transaction_key),
+            all(vapply(other_x[setdiff(names(other_x), c("row", "transaction_key"))], function(v) all(is.finite(v)), logical(1))))
+  other_x$transaction_key <- NULL
   other_x <- c(list(main = lots_matched$x), as.list(other_x[setdiff(names(other_x), c("row", "paper1_gam"))]))
   versions <- expand.grid(split = seq_along(splits_designs), x = names(other_x), stringsAsFactors = FALSE)
   house_models <- parallel::mclapply(seq_len(nrow(versions)), function(i) {

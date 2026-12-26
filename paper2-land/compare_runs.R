@@ -2,7 +2,10 @@
 # Compare the tables of two Paper 2 runs
 # ------------------------------------------------------------------------------
 #
-#   Rscript paper2-land/compare_runs.R <old folder> <new folder> [report folder]
+#   Rscript paper2-land/compare_runs.R <old folder> <new folder> [report folder] [--strict]
+#
+# With --strict the script exits with status 1 when any table is different,
+# has a different shape, or is in one run only, so that a pipeline can stop.
 #
 # Compares every csv table that is in both folders, for example a frozen run
 # (output/paper2/frozen/<name>) with a rerun from an empty cache
@@ -20,6 +23,8 @@
 # relative to their size; the report still gives the largest difference.
 
 args <- commandArgs(trailingOnly = TRUE)
+strict <- "--strict" %in% args
+args <- setdiff(args, "--strict")
 if (length(args) < 2) stop("Usage: Rscript paper2-land/compare_runs.R <old folder> <new folder> [report folder]")
 old_dir <- args[1]; new_dir <- args[2]
 report_dir <- if (length(args) >= 3) args[3] else new_dir
@@ -90,3 +95,4 @@ cat(sprintf("%d tables: %s\n", nrow(summary),
 moved <- summary[summary$status %in% c("different", "different shape"), ]
 if (nrow(moved) > 0) print(moved[, c("table", "status", "cells_different", "max_rel_difference")], row.names = FALSE)
 cat("Report written to", normalizePath(report_dir), "\n")
+if (strict && any(summary$status %in% c("different", "different shape", "old run only", "new run only"))) quit(save = "no", status = 1)

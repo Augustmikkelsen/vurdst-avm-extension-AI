@@ -279,7 +279,12 @@ add_outcome <- function(predictions, data) {
 }
 
 outer_splits <- function(data, design, n_folds = 5, seed = 2026, label = "outer") {
-  fold <- group_folds(data, design_groups(data, design), n_folds, seed)
+  group <- design_groups(data, design)
+  fold <- group_folds(data, group, n_folds, seed)
+  # Every lot is in a fold, and no development or municipality is split between
+  # folds (folds are assigned within municipality type, so a group that spanned
+  # two types could otherwise be split)
+  stopifnot(all(fold %in% seq_len(n_folds)), all(tapply(fold, group, function(f) length(unique(f))) == 1))
   lapply(seq_len(n_folds), function(i) list(key = sprintf("%s_%s_%d", label, design, i), training = which(fold != i),
                                             test = which(fold == i), info = list(design = design, fold = i)))
 }
@@ -412,6 +417,13 @@ apply_detail <- function(outer, chosen) {
 # fitted models fixed. `without_lower` etc. are intervals for each arm on its
 # own; only `lower` and `upper` say whether the arms differ.
 paired_gain <- function(a, b, draws = 999, seed = 6) {
+  # The two arms must predict the same held-out sales, each once, at the same
+  # prices; otherwise the merge below would silently drop or repeat rows
+  key_a <- paste(a$row, a$fold); key_b <- paste(b$row, b$fold)
+  if (anyDuplicated(key_a) || anyDuplicated(key_b) || length(key_a) != length(key_b) || !setequal(key_a, key_b)) {
+    stop("paired_gain(): the two arms do not hold the same held-out sales once each (", length(key_a), " and ", length(key_b), " rows)")
+  }
+  if (!is.null(a$price) && !is.null(b$price)) stopifnot(identical(a$price, b$price[match(key_a, key_b)]))
   pair <- merge(a[c("row", "fold", "municipality", "hit", "log_error")], b[c("row", "fold", "hit", "log_error")],
                 by = c("row", "fold"), suffixes = c("_a", "_b"))
   both <- !is.na(pair$log_error_a) & !is.na(pair$log_error_b)  # non-positive predictions have no log error
@@ -453,7 +465,9 @@ blend <- function(predictions, lambda, k_near = 400, k_far = 25) {
   near <- p[!p$with_ev & p$k == k_near, ]
   far <- p[p$with_ev & p$k == k_far, ]
   keys <- intersect(c("design", "fold", "inner", "radius", "row"), names(p))
+  stopifnot(!anyDuplicated(do.call(paste, near[keys])), !anyDuplicated(do.call(paste, far[keys])))
   far <- far[match(do.call(paste, near[keys]), do.call(paste, far[keys])), ]
+  if (anyNA(far$prediction)) stop("blend(): ", sum(is.na(far$prediction)), " predictions of the detailed model have no coarse counterpart")
   w <- if (lambda == 0) 0 else exp(-near$distance / lambda)
   near$prediction <- exp(w * log(near$prediction) + (1 - w) * log(far$prediction))
   near$model <- "blend"; near$k <- NA; near$with_ev <- NA; near$lambda <- lambda
