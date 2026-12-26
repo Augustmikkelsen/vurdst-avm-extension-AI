@@ -16,7 +16,9 @@
 # manifest.json records the git commit and whether the working tree was clean,
 # the SHA-256 of data/model_dataset.rds and of the Paper 1 property models, the
 # R and package versions, and the size and modification time of every file.
-# Tables (csv) also get a SHA-256, so a later run can be compared with them.
+# Every file outside the cache (tables and figures) also gets a SHA-256, so a
+# later run can be compared with them. Cache files are identified by size and
+# modification time only, because hashing many gigabytes takes long.
 
 #
 #   Rscript paper2-land/freeze_run.R --verify output/paper2/frozen/<name>
@@ -63,6 +65,8 @@ if (!dir.exists(source_dir)) stop("No results to freeze in ", source_dir, ". Run
 git <- function(...) tryCatch(system2("git", c("-C", shQuote(root), ...), stdout = TRUE, stderr = FALSE), error = function(e) NA_character_)
 commit <- git("rev-parse", "HEAD")
 dirty <- length(git("status", "--porcelain", "--untracked-files=no")) > 0
+# Untracked R and R Markdown files could also have been sourced
+untracked_code <- grep("[.](R|Rmd)$", sub("^\\?\\? ", "", grep("^\\?\\?", git("status", "--porcelain"), value = TRUE)), value = TRUE)
 target <- file.path(root, "output", "paper2", "frozen",
                     paste0(format(Sys.time(), "%Y%m%d-%H%M"), "_", substr(commit, 1, 7), label))
 if (dir.exists(target)) stop(target, " exists already.")
@@ -78,7 +82,7 @@ linked <- vapply(files, function(f) {
 if (!all(linked)) stop("Could not freeze: ", paste(files[!linked], collapse = ", "))
 
 info <- file.info(file.path(source_dir, files))
-packages <- c("mgcv", "dplyr", "tidyr", "purrr", "nabor", "knitr", "rmarkdown")
+packages <- c("mgcv", "nlme", "Matrix", "dplyr", "tidyr", "purrr", "rlang", "nabor", "knitr", "rmarkdown", "ranger", "gbm", "lubridate", "digest", "jsonlite")
 manifest <- list(
   frozen_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
   source = source_dir,
@@ -86,13 +90,22 @@ manifest <- list(
   git_tree_clean = !dirty,
   data_sha256 = sha256(file.path(root, "data", "model_dataset.rds")),
   property_models_sha256 = sha256(file.path(root, "output", "paper1", "saved_files", "models_gam2.rds")),
+  untracked_code = as.list(untracked_code),
   r_version = R.version.string,
+  platform = R.version$platform,
+  blas = extSoftVersion()[["BLAS"]],
+  lapack = La_library(),
+  rng_kind = as.list(RNGkind()),
+  locale = Sys.getlocale("LC_COLLATE"),
+  threads = as.list(Sys.getenv(c("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "PAPER2_MATCHED_WORKERS", "AVM_WORKERS"))),
+  other_inputs_sha256 = list(standard_house_on_lots = sha256(file.path(root, "data", "standard_house_on_lots.csv.gz"))),
   packages = as.list(vapply(packages, function(p) tryCatch(as.character(packageVersion(p)), error = function(e) NA_character_), "")),
   files = lapply(seq_along(files), function(i) list(
     path = files[i], bytes = info$size[i], modified = format(info$mtime[i], "%Y-%m-%dT%H:%M:%S"),
-    sha256 = if (grepl("\\.csv$", files[i])) sha256(file.path(source_dir, files[i])) else NULL))
+    sha256 = if (!startsWith(files[i], "cache/")) sha256(file.path(source_dir, files[i])) else NULL))
 )
 jsonlite::write_json(manifest, file.path(target, "manifest.json"), auto_unbox = TRUE, pretty = TRUE, null = "null")
 Sys.chmod(c(file.path(target, files), file.path(target, "manifest.json")), mode = "0444", use_umask = FALSE)
 message("Froze ", length(files), " files (", round(sum(info$size) / 1e9, 1), " GB; cache files as hard links where possible) in ", target)
 if (dirty) message("Note: the working tree had uncommitted changes; the commit alone does not describe the code that ran.")
+if (length(untracked_code) > 0) message("Note: untracked code files: ", paste(untracked_code, collapse = ", "))

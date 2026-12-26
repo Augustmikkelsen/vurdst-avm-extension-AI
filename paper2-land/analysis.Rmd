@@ -622,8 +622,9 @@ spec_diagnostic_variants <- list(
 
 # The cache names of EV_S carry a fingerprint of the property models, the data
 # and the code that computes it, so that a change to any of them is recomputed.
-# Without the property models (models_gam2.rds is not loaded), the newest
-# existing file of the same kind is read instead, with a warning.
+# Without the property models (models_gam2.rds is not loaded) the run stops,
+# unless PAPER2_ALLOW_UNCHECKED_EV=TRUE: then the newest existing file of the
+# same kind is read, with a warning.
 ev_fingerprint <- function(data, specs) {
   code <- lapply(list(standardize, standard_property_value, property_value, predict_model), deparse,
                  control = c("keepNA", "keepInteger", "niceNames", "showAttributes"))
@@ -632,6 +633,10 @@ ev_fingerprint <- function(data, specs) {
 
 cached_ev <- function(name, data, specs, expr) {
   if (exists("models_gam2")) return(cached(paste0(name, "__", ev_fingerprint(data, specs)), expr))
+  if (!isTRUE(as.logical(Sys.getenv("PAPER2_ALLOW_UNCHECKED_EV", "FALSE")))) {
+    stop("The property models are not loaded, so the cached ", name, " cannot be checked against them. ",
+         "Set PAPER2_ALLOW_UNCHECKED_EV=TRUE to read the newest cached file anyway.")
+  }
   files <- list.files(dir_cache, pattern = paste0("^", name, "(__[0-9a-f]+)?[.]rds$"), full.names = TRUE)
   if (length(files) == 0) stop("The property models are not loaded and there is no cached ", name, " file")
   file <- files[which.max(file.mtime(files))]
@@ -3456,10 +3461,18 @@ ev_forward <- parallel::mclapply(setNames(temporal_cutoffs, temporal_cutoffs), f
   ref <- reference_values
   ref[["sales_date_numeric"]] <- cutoff
   fast_property_x(sprintf("cutoff_%d", cutoff), dataset_property_sales_cv %>% filter(sales_date_numeric < cutoff),
-                  dataset_lot_sales_cv, ref, time_cap = cutoff)$x
+                  dataset_lot_sales_cv, ref, time_cap = cutoff)
 }, mc.cores = if (.Platform$OS.type == "windows") 1 else matched_property_workers, mc.preschedule = FALSE)
 # Without this check, a year whose worker was killed would use the main EV_S, which has seen later sales
 stop_if_failed(ev_forward, paste("property model before", temporal_cutoffs))
+# Whether each property model reached mgcv's convergence criterion, kept in a
+# table and warned about, so that a model that did not converge is visible
+forward_convergence <- data.frame(cutoff = temporal_cutoffs, converged = vapply(ev_forward, function(f) isTRUE(f$converged), logical(1)),
+                                  training_sales = vapply(ev_forward, `[[`, numeric(1), "n"), hours = vapply(ev_forward, `[[`, numeric(1), "hours"))
+forward_convergence
+save_table(forward_convergence, "matched_forward_convergence")
+if (!all(forward_convergence$converged)) warning("The property model before ", paste(temporal_cutoffs[!forward_convergence$converged], collapse = ", "), " did not converge")
+ev_forward <- lapply(ev_forward, `[[`, "x")
 
 predictions_forward <- run_splits(forward_splits(lots_matched, temporal_cutoffs, ev_forward), lots_matched)
 matched_forward <- gain_by(predictions_forward, c("design", "k"))

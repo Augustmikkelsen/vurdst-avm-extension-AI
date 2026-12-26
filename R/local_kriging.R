@@ -106,7 +106,11 @@ fit_residual_covariance <- function(data, residual, neighbours = 12, n_evaluate 
     if (is.finite(value)) value else 1e9
   }
   best <- optim(log(start[kriging_names]), minus_log_likelihood, method = "Nelder-Mead", control = list(maxit = maxit, reltol = 1e-6))
-  setNames(exp(best$par), kriging_names)
+  # The parameters carry a record of the fit: optim's convergence code (0 when
+  # the tolerance was reached, 1 when maxit was), the minimised value and the
+  # number of evaluations and of sales in the likelihood
+  structure(setNames(exp(best$par), kriging_names),
+            fit = c(convergence = best$convergence, value = best$value, evaluations = unname(best$counts[1]), n = length(evaluate)))
 }
 
 # Predicted residual at the rows of `to`, with the variance of a new sale there.
