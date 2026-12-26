@@ -84,9 +84,10 @@ krige <- function(geometry, residual, p, n_targets) {
 # Covariance parameters by (approximate) maximum likelihood: the sales are put
 # in random order and each is predicted from its nearest predecessors (Vecchia,
 # 1988). `n_evaluate` sales enter the likelihood, which is enough for seven
-# parameters.
+# parameters. The search runs until Nelder-Mead reaches its tolerance; at
+# the earlier limit of 180 iterations almost every fit stopped short.
 fit_residual_covariance <- function(data, residual, neighbours = 12, n_evaluate = 2500, candidates = 80,
-                                    start = kriging_start, maxit = 180, seed = 1) {
+                                    start = kriging_start, maxit = 4000, seed = 1) {
   stopifnot(length(residual) == nrow(data), all(is.finite(residual)))
   set.seed(seed)
   o <- sample(nrow(data))

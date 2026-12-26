@@ -61,7 +61,7 @@ extended_formula <- function(training) {
 # prices works, for example matched_formula() for Paper 2's models.
 fit_kriged <- function(formula, training) {
   model <- fit_gamma(formula, training)
-  residual <- log(training$price) - as.numeric(predict(model, training))
+  residual <- log(training$price) - as.numeric(predict(model, training, discrete = FALSE))
   centre <- median(residual)
   list(model = model, training = training[c("east", "north", "t", "floor_area", "rest_area")],
        residual = residual - centre, centre = centre, covariance = fit_residual_covariance(training, residual - centre))
