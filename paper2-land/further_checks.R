@@ -24,9 +24,6 @@
 #   halves   further_halves.csv, further_halves_accuracy.csv
 #            sampling error in the standard-house price: two property models
 #            estimated on separate halves of the house sales (6 GB each)
-#   houses   further_house_models.csv
-#            the curve with standard-house prices from other house price models,
-#            if data/standard_house_on_lots.csv.gz exists
 #   learners further_learners.csv, further_learners_stock_*.csv
 #            the gain from house prices when lot prices are modelled with a
 #            random forest or boosted trees (packages ranger and gbm)
@@ -36,8 +33,8 @@
 
 for (f in c("matched_experiment.R", "local_kriging.R", "land_model_extended.R")) source(here::here("R", f), local = globalenv())
 
-further_parts <- strsplit(Sys.getenv("PAPER2_FURTHER_PARTS", "stock,kriged,pooled,halves,houses,learners"), ",")[[1]]
-stopifnot(all(further_parts %in% c("stock", "kriged", "pooled", "halves", "houses", "learners")))
+further_parts <- strsplit(Sys.getenv("PAPER2_FURTHER_PARTS", "stock,kriged,pooled,halves,learners"), ",")[[1]]
+stopifnot(all(further_parts %in% c("stock", "kriged", "pooled", "halves", "learners")))
 
 designs <- c("random", "development", "municipality")
 splits_designs <- unlist(lapply(designs, outer_splits, data = lots_matched), recursive = FALSE)
@@ -412,49 +409,6 @@ if ("halves" %in% further_parts) {
   }), .id = "x") %>% filter(with_ev) %>% group_by(design, k, x) %>% summarise(pm20 = mean(hit), lmape = mean(log_error), .groups = "drop")
   print(as.data.frame(halves_accuracy), digits = 3)
   save_table(halves_accuracy, "further_halves_accuracy")
-}
-
-# ------------------------------------------------------------------------------
-# Standard-house prices from other house price models
-# ------------------------------------------------------------------------------
-
-# One column of log standard-house prices per model, one row per lot sale
-file_house_models <- file.path(dir_data, "standard_house_on_lots.csv.gz")
-
-# Skipped with a message when the file is missing, unless the part was asked
-# for by name in PAPER2_FURTHER_PARTS: then the run stops.
-if ("houses" %in% further_parts && !file.exists(file_house_models)) {
-  if (nzchar(Sys.getenv("PAPER2_FURTHER_PARTS"))) stop(file_house_models, " not found, and the part 'houses' was asked for")
-  message(file_house_models, " not found; the part 'houses' is skipped")
-}
-if ("houses" %in% further_parts && file.exists(file_house_models)) {
-
-  other_x <- read.csv(file_house_models)
-  # One row per lot sale, in the order of lots_matched. If the file carries a
-  # transaction key, it must match too.
-  stopifnot(nrow(other_x) == nrow(lots_matched), identical(as.numeric(other_x$row), as.numeric(lots_matched$row)),
-            is.null(other_x$transaction_key) || identical(other_x$transaction_key, lots_matched$transaction_key),
-            all(vapply(other_x[setdiff(names(other_x), c("row", "transaction_key"))], function(v) all(is.finite(v)), logical(1))))
-  other_x$transaction_key <- NULL
-  other_x <- c(list(main = lots_matched$x), as.list(other_x[setdiff(names(other_x), c("row", "paper1_gam"))]))
-  versions <- expand.grid(split = seq_along(splits_designs), x = names(other_x), stringsAsFactors = FALSE)
-  house_models <- parallel::mclapply(seq_len(nrow(versions)), function(i) {
-    split <- splits_designs[[versions$split[i]]]
-    data <- lots_matched; data$x <- other_x[[versions$x[i]]]
-    training <- data[split$training, ]; test <- data[split$test, ]
-    cached(paste0("further_house_models_", split$key, "_", versions$x[i], "__", input_fingerprint(matched_data(training), matched_data(test))), {
-      with_identifiers(data.frame(row = test$row, model = rep(c("curve", "coarse"), each = nrow(test)), x = versions$x[i],
-                                  prediction = c(predict_curve(training, test, "loglinear_levels"), predict_matched(training, test, 25, TRUE))), split)
-    })
-  }, mc.cores = if (.Platform$OS.type == "windows") 1 else matched_workers, mc.preschedule = FALSE)
-  stop_if_failed(house_models, paste(versions$split, versions$x))
-  house_models <- add_outcome(bind_rows(house_models), lots_matched)
-  further_house_models <- do.call(rbind, lapply(split(house_models, house_models[c("design", "model", "x")], drop = TRUE), function(p) {
-    reference <- house_models[house_models$design == p$design[1] & house_models$model == p$model[1] & house_models$x == "main", ]
-    cbind(p[1, c("design", "model", "x")], paired_gain(p, reference))
-  })) %>% rename(main = without, other = with)
-  print(further_house_models[c("design", "model", "x", "main", "other", "gain", "lower", "upper")], digits = 3, row.names = FALSE)
-  save_table(further_house_models, "further_house_models")
 }
 
 # ------------------------------------------------------------------------------
