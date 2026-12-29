@@ -335,10 +335,16 @@ gain_contrast <- function(near, random, by = c("radius", "k"), draws = 999, seed
     p <- p[p$model == "matched", ]
     a <- p[p$with_ev, c(id, "municipality", "hit")]; b <- p[!p$with_ev, c(id, "hit")]
     m <- merge(a, b, by = id, suffixes = c("_a", "_b"))
+    # Both arms must predict the same sales, once each
+    stopifnot(!anyDuplicated(a[id]), !anyDuplicated(b[id]), nrow(m) == nrow(a), nrow(m) == nrow(b))
     m$gain <- m$hit_a - m$hit_b
     m[c(id, "municipality", "gain")]
   }
-  both <- merge(gains(near), gains(random), by = c(id, "municipality"), suffixes = c("_near", "_random"))
+  near <- gains(near); random <- gains(random)
+  both <- merge(near, random, by = c(id, "municipality"), suffixes = c("_near", "_random"))
+  # Only the undisturbed samples (radius 0) have no counterpart with random removal
+  if ("radius" %in% by) near <- near[near$radius > 0, ]
+  stopifnot(nrow(both) == nrow(near), nrow(both) == nrow(random))
   do.call(rbind, lapply(split(both, both[by], drop = TRUE), function(p) {
     total <- rowsum(cbind(p$gain_near - p$gain_random, 1), p$municipality)
     set.seed(seed)
