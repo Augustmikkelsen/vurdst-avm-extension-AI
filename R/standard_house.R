@@ -102,13 +102,15 @@ values_by_house <- function(lots, stock, rescaling, houses, centre = lots) {
 
 # Absolute change in per cent, 100 (exp|log(new / old)| - 1), leaving out
 # properties with a non-positive value. `above_tolerance` counts the properties
-# whose value changes by more than `tolerance` per cent.
+# whose value changes by more than `tolerance` per cent. `not_positive` is the
+# share with a non-positive value for the old house and `not_positive_either`
+# the share left out, with a non-positive value for either house.
 change_summary <- function(new, old, tolerance = 1e-6) {
   ok <- new > 0 & old > 0
   change <- 100 * (exp(abs(log(new[ok] / old[ok]))) - 1)
   data.frame(median = median(change), p90 = quantile(change, 0.9, names = FALSE), p9999 = quantile(change, 0.9999, names = FALSE),
              max = max(change), compared = sum(ok), above_tolerance = sum(change > tolerance),
-             not_positive = 100 * mean(old <= 0))
+             not_positive = 100 * mean(old <= 0), not_positive_either = 100 * mean(!ok))
 }
 
 house_changes <- function(values) {
