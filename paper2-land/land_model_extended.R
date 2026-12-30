@@ -31,7 +31,7 @@ training_houses <- dataset_property_sales_cv[!dataset_property_sales_cv$id %in% 
 # `x` is the log price of the standard house at each lot, `houses` and
 # `houses_x` the log prediction for every house sale with its own building and
 # with the standard house
-property <- cached(paste0("extended_property_exact__", input_fingerprint(training_houses, dataset_lot_sales_cv, spec_main, standard_houses, deparse(make_gam2_formula(k_spatial, k_other, reference_values)))), {
+property <- cached(paste0("extended_property_exact__", input_fingerprint(training_houses, dataset_lot_sales_cv, spec_main, standard_houses[[spec_main$house]], deparse(make_gam2_formula(k_spatial, k_other, reference_values)))), {
   grid <- function(d) mutate(d, across(c(coordinate_east, coordinate_north), ~ round(.x / 500) * 500))
   model <- mgcv::bam(make_gam2_formula(k_spatial, k_other, reference_values), data = grid(training_houses), family = tw(link = "log"),
                      method = "fREML", discrete = 1e6, nthreads = matched_property_workers, control = mgcv::gam.control(epsilon = 1e-4))

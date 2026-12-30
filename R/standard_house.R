@@ -193,7 +193,8 @@ cost_curve <- function(training, test, share, growth, mean_value, factor = 1, fi
   prediction
 }
 
-cost_sensitivity <- function(lots, stock, splits, shares = c(0.25, 0.5, 0.75), growth = 0.02, factor = 1.6, curve = "smooth") {
+# `factor` is the value of the other house relative to the reference house
+cost_sensitivity <- function(lots, stock, splits, factor, shares = c(0.25, 0.5, 0.75), growth = 0.02, curve = "smooth") {
   mean_value <- mean(exp(lots$x))
   value <- function(share, ...) cost_curve(lots, stock, share, growth, mean_value, ..., curve = curve)
   # Parcels without a prediction on either side are left out of the changes
@@ -211,7 +212,7 @@ cost_sensitivity <- function(lots, stock, splits, shares = c(0.25, 0.5, 0.75), g
     against_none <- change(base, none)
     follows <- change(value(share, factor), base)
     fixed <- change(value(share, factor, fixed_cost = TRUE), base)
-    data.frame(curve = curve, share = share, undefined = 100 * mean(is.na(base)), random = held_out(share, "random"), municipality = held_out(share, "municipality"),
+    data.frame(curve = curve, share = share, factor = factor, undefined = 100 * mean(is.na(base)), random = held_out(share, "random"), municipality = held_out(share, "municipality"),
                median = against_none$median, p90 = against_none$p90, follows_max = follows$max, fixed_median = fixed$median, fixed_p90 = fixed$p90)
   }))
 }

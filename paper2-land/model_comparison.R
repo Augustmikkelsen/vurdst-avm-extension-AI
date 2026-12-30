@@ -108,33 +108,37 @@ if ("builder" %in% comparison_parts) {
     data
   }
   years <- c(1920, 1950, 1970, 1990, 2005, 2020)
+  fold <- dataset_property_sales_cv$validation_set
+  # Exact fit. With discrete = TRUE, mgcv would round the locations of the houses
+  # to a grid of 100 x 100 cells, which are several kilometres wide.
   fit_builder <- function(by_region, rows = seq_len(nrow(sales))) {
-    g <- mgcv::bam(builder_formula(by_region), data = sales[rows, ], weights = w, method = "fREML", discrete = TRUE, nthreads = 2)
+    g <- mgcv::bam(builder_formula(by_region), data = sales[rows, ], weights = w, method = "fREML")
     if (!isTRUE(g$converged)) stop("The additive model did not converge")
     g
   }
-  builder <- in_parallel(c(national = FALSE, regional = TRUE), function(by_region) {
+  builder_key <- input_fingerprint(sales, lots, fold, years, reference, code = c("builder_formula", "fit_builder"))
+  builder <- in_parallel(c(national = FALSE, regional = TRUE), function(by_region) cached(paste0("comparison_builder_all_", if (by_region) "regional" else "national", "__", builder_key), {
     g <- fit_builder(by_region)
     zero <- set_space(as_reference(lots), 0)
-    land <- as.numeric(predict(g, zero, discrete = FALSE))
+    land <- as.numeric(predict(g, zero))
     # At a living space of zero the other building characteristics cannot matter
     other <- zero; other$year_built <- 2015; other$number_of_bathrooms <- 3; other$wall_type <- factor(levels(sales$wall_type)[1], levels = levels(sales$wall_type))
-    stopifnot(max(abs(as.numeric(predict(g, other, discrete = FALSE)) - land)) < 1e-3)
+    stopifnot(max(abs(as.numeric(predict(g, other)) - land)) < 1e-3)
     per_m2 <- do.call(rbind, lapply(regions, function(r) {
       d <- as_reference(lots[rep(which(lots$m == r)[1], length(years)), ], years)
-      value <- predict(g, set_space(d, reference$living_space), discrete = FALSE) - predict(g, set_space(d, 0), discrete = FALSE)
+      value <- predict(g, set_space(d, reference$living_space)) - predict(g, set_space(d, 0))
       data.frame(by_region, region = r, year_built = years, per_m2 = as.numeric(value) / reference$living_space)
     }))
     list(land = land * exp(log_index(lots$m, lots$sales_date_numeric)), per_m2 = per_m2, edf = sum(g$edf))
-  }, workers = 2)
+  }), workers = min(2, matched_workers))
   # Accuracy for house sales that were not used, on the folds of Paper 1
-  fold <- dataset_property_sales_cv$validation_set
   held_out <- expand.grid(fold = sort(unique(fold)), by_region = c(FALSE, TRUE))
   held_out_hits <- in_parallel(seq_len(nrow(held_out)), function(j) {
     test <- which(fold == held_out$fold[j])
-    p <- as.numeric(predict(fit_builder(held_out$by_region[j], which(fold != held_out$fold[j])), sales[test, ], discrete = TRUE)) * index_sales[test]
+    p <- cached(paste0("comparison_builder_fold_", held_out$fold[j], if (held_out$by_region[j]) "_regional" else "_national", "__", builder_key),
+                as.numeric(predict(fit_builder(held_out$by_region[j], which(fold != held_out$fold[j])), sales[test, ], block.size = 5000))) * index_sales[test]
     data.frame(by_region = held_out$by_region[j], hit = 100 * (abs(p / sales$sales_price[test] - 1) <= 0.2), nonpositive = 100 * (p <= 0))
-  }, workers = 2)
+  }, workers = min(2, matched_workers))
   held_out_hits <- do.call(rbind, held_out_hits)
   save_table(do.call(rbind, lapply(c(FALSE, TRUE), function(b) {
     h <- held_out_hits[held_out_hits$by_region == b, ]; stopifnot(nrow(h) == nrow(sales))

@@ -328,12 +328,22 @@ if ("pooled" %in% further_parts) {
           if (own_map) "+ s(east, north, by = lot_map, k = 25)")
   }
 
+  # fit_gamma() would round the 100,000 house locations to a grid of 100 x 100
+  # cells, several kilometres wide. This fit is exact.
+  # The tolerance is that of the house-price model in R/matched_experiment.R,
+  # because mgcv's default is not reached in some folds. In one fold the
+  # iterations alternate and never reach this tolerance either, hence the limit.
+  fit_pooled <- function(formula, data) {
+    mgcv::bam(as.formula(formula, env = globalenv()), data = data, family = Gamma(link = "log"), method = "fREML",
+              control = mgcv::gam.control(epsilon = 1e-4, maxit = 40))
+  }
+
   run_pooled <- function(split) {
     lot_rows <- lots_pooled[split$training, names(houses)]; test <- lots_pooled[split$test, ]
-    cached(paste0("further_pooled_", split$key, "__", input_fingerprint(lot_rows, test, houses, code = c(matched_code, "pooled_formula"))), {
+    cached(paste0("further_pooled_", split$key, "__", input_fingerprint(lot_rows, test, houses, code = c(matched_code, "pooled_formula", "fit_pooled"))), {
       training <- rbind(lot_rows, houses)
       inside <- clamp_areas(test, lot_rows)
-      pooled <- sapply(c(FALSE, TRUE), function(own) predict_response(fit_gamma(pooled_formula(training, own), training), inside))
+      pooled <- sapply(c(FALSE, TRUE), function(own) predict_response(fit_pooled(pooled_formula(training, own), training), inside))
       only <- predict_matched(lots_matched[split$training, ], lots_matched[split$test, ], 400, FALSE)
       curve <- predict_curve(lots_matched[split$training, ], lots_matched[split$test, ], "loglinear_levels")
       with_identifiers(data.frame(row = test$row, model = rep(c("lots only", "pooled", "pooled, own lot map", "curve"), each = nrow(test)),
@@ -341,7 +351,7 @@ if ("pooled" %in% further_parts) {
     })
   }
 
-  pooled <- run_further(splits_designs, run_pooled, workers = min(matched_workers, 3))
+  pooled <- run_further(splits_designs, run_pooled, workers = min(matched_workers, 4))
   further_pooled <- do.call(rbind, lapply(designs, function(d) {
     p <- pooled[pooled$design == d, ]
     do.call(rbind, lapply(c("pooled", "pooled, own lot map", "curve"), function(v) {
@@ -369,7 +379,7 @@ if ("halves" %in% further_parts) {
     first <- dataset_property_sales_cv$id %in% ids[sample(length(ids), floor(length(ids) / 2))]
     training <- dataset_property_sales_cv[if (half == 1) first else !first, ]
     formula <- make_gam2_formula(k_spatial, k_other, reference_values)
-    fingerprint <- input_fingerprint(training, dataset_lot_sales_cv, power, paste(deparse(formula), collapse = " "), spec_main, standard_houses,
+    fingerprint <- input_fingerprint(training, dataset_lot_sales_cv, power, paste(deparse(formula), collapse = " "), spec_main, standard_houses[[spec_main$house]],
                                      code = c("standard_property_value", "standardize", "predict_model"))
     cached(sprintf("further_half_%d__%s", half, fingerprint), {
       training <- training %>% mutate(across(c(coordinate_east, coordinate_north), ~ round(.x / 500) * 500))

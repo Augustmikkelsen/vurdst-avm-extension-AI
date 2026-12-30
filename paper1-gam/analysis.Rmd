@@ -85,7 +85,7 @@ for (f in c("saved_files", "checkpoints")) {
 The analysis is based on the processed dataset constructed in Datasets.Rmd.
 It contains single-family property sales and vacant-lot sales in Denmark from
 1 January 2014 to 1 January 2024, together with single-family properties as of
-1 January 2024. The dataset is not included in the repository: it is read
+1 January 2024. The dataset is included in the repository: it is read
 from data/model_dataset.rds (see data/README.md) and is loaded below together
 with the coordinate grid used in the spatial analyses.
 

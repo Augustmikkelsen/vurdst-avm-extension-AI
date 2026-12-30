@@ -10,9 +10,9 @@
 
 packages <- c(
   # Infrastructure
-  "here", "knitr", "rmarkdown", "jsonlite", "curl",
+  "here", "knitr", "rmarkdown", "jsonlite", "curl", "digest",
   # Data handling
-  "dplyr", "tidyr", "tibble", "purrr", "stringr", "forcats", "lubridate", "rlang",
+  "dplyr", "tidyr", "tibble", "purrr", "stringr", "forcats", "lubridate", "rlang", "data.table",
   # Modelling
   "mgcv", "gratia", "nabor", "FNN", "xgboost", "ranger", "gbm", "caret", "Hmisc",
   # Parallel computing

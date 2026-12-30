@@ -448,6 +448,13 @@ with 140 m² of living space, one bathroom, a fiber-cement roof, brick walls
 and district heating. The alternative houses are used only in the
 standard-house sensitivity analysis.
 
+A house that was never rebuilt has `year_rebuilt = 1970` in the data (see
+`R/preprocess.R`), also when it was built later. The new standard house must
+therefore keep that value. Until 30 December 2026 it had `year_rebuilt = 2020`,
+which adds the effect of a rebuilding to a new house and describes hardly any
+sale. The check below stops if a standard house has too few sales of houses like
+it.
+
 `standardize()` replaces the building characteristics of any dataset with
 those of a standard house. It optionally sets lot size to the reference lot
 and the date to `T_ref`. It returns a copy that is used only for prediction;
@@ -462,7 +469,7 @@ standard_houses <- list(
   reference = list(year_built = 1970, year_rebuilt = 1970, living_space = 140, number_of_bathrooms = 1,
                    house_type = "Detached", roof_type = "Fiber cement", wall_type = "Brick",
                    heating_type = "District heating"),
-  new_build = list(year_built = 2020, year_rebuilt = 2020, living_space = 140, number_of_bathrooms = 1,
+  new_build = list(year_built = 2020, year_rebuilt = 1970, living_space = 140, number_of_bathrooms = 1,
                    house_type = "Detached", roof_type = "Fiber cement", wall_type = "Brick",
                    heating_type = "District heating"),
   small = list(year_built = 1970, year_rebuilt = 1970, living_space = 100, number_of_bathrooms = 1,
@@ -483,6 +490,18 @@ for (h in names(standard_houses)) {
     }
   }
 }
+
+# Each value can be common while the combination is not, so the sales of similar
+# houses are counted too: building year within five years, the same rebuilding
+# status, living space within 20% and the same type of house.
+similar_sales <- vapply(standard_houses, function(h) with(dataset_property_sales, sum(
+  abs(year_built - h$year_built) <= 5 & abs(year_rebuilt - h$year_rebuilt) <= 5 &
+    abs(living_space / h$living_space - 1) <= 0.2 & as.character(house_type) == h$house_type)), numeric(1))
+similar_sales
+stopifnot(similar_sales >= 500)
+
+# The characteristics of a standard house as text
+house_definition <- function(h) vapply(h, function(i) paste(names(standard_houses[[i]]), unlist(standard_houses[[i]]), collapse = "; "), "", USE.NAMES = FALSE)
 
 standardize <- function(data,
                         house = "reference",
@@ -591,7 +610,9 @@ rescaling_check <- map_dfr(setdiff(names(standard_houses), "reference"), functio
   tibble(house = h, municipality_type = sample_rows$municipality_type, ratio = ev_h / ev_ref)
 }) %>%
   group_by(house, municipality_type) %>%
-  summarise(ratio_mean = mean(ratio), ratio_sd = sd(ratio), .groups = "drop")
+  summarise(ratio_mean = mean(ratio), ratio_sd = sd(ratio), .groups = "drop") %>%
+  # The definition is stored, so that Section 12 can tell an old table from a new one
+  mutate(definition = house_definition(house))
 
 rescaling_check
 save_table(rescaling_check, "check_rescaling_by_house")
@@ -620,15 +641,17 @@ spec_diagnostic_variants <- list(
   list(house = "reference", lot_size = "reference", time = "T")
 )
 
-# The cache names of EV_S carry a fingerprint of the property models, the data
-# and the code that computes it, so that a change to any of them is recomputed.
+# The cache names of EV_S carry a fingerprint of the property models, the data,
+# the standard houses that are used and the code that computes it, so that a
+# change to any of them is recomputed.
 # Without the property models (models_gam2.rds is not loaded) the run stops,
 # unless PAPER2_ALLOW_UNCHECKED_EV=TRUE: then the newest existing file of the
 # same kind is read, with a warning.
 ev_fingerprint <- function(data, specs) {
   code <- lapply(list(standardize, standard_property_value, property_value, predict_model), deparse,
                  control = c("keepNA", "keepInteger", "niceNames", "showAttributes"))
-  substr(rlang::hash(list(data, specs, lapply(models_gam2, coef), standard_houses, reference_values, T_ref, code)), 1, 12)
+  used <- standard_houses[unique(vapply(specs, `[[`, "", "house"))]
+  substr(rlang::hash(list(data, specs, lapply(models_gam2, coef), used, reference_values, T_ref, code)), 1, 12)
 }
 
 cached_ev <- function(name, data, specs, expr) {
@@ -658,8 +681,8 @@ ev_stock <- cached_ev("ev_stock", dataset_properties, spec_diagnostic_variants[-
   out %>% select(obs_id, starts_with("ev_s__"), starts_with("ev__"))
 })
 
-ev_property_sales <- cached_ev("ev_property_sales", dataset_property_sales_cv, "reference_actual_T", {
-  out <- add_standard_values(dataset_property_sales_cv, list(house = "reference", lot_size = "actual", time = "T"))
+ev_property_sales <- cached_ev("ev_property_sales", dataset_property_sales_cv, spec_diagnostic_variants[2], {
+  out <- add_standard_values(dataset_property_sales_cv, spec_diagnostic_variants[[2]])
   out %>% select(obs_id, starts_with("ev_s__"))
 })
 
@@ -3541,13 +3564,18 @@ between regions. The curves here have no date or lot terms.
 source(here::here("R", "standard_house.R"), local = knitr::knit_global())
 
 # Factors for the geometric mean of the four property models. The check in
-# Section 3.3 predicts the first model directly, so its factors must agree.
+# Section 3.3 predicts the first model directly, so its factors must agree. That
+# table is read from disk and must describe the same houses.
 rescaling <- building_factors(dataset_properties, ev_stock, standard_houses)
 rescaling
 save_table(rescaling, "house_factors")
-rescaling_first <- read.csv(file.path(dir_out, "check_rescaling_by_house.csv"))
-stopifnot(all.equal(rescaling$Model1, rescaling_first$ratio_mean[match(paste(rescaling$house, rescaling$municipality_type),
-                                                                       paste(rescaling_first$house, rescaling_first$municipality_type))], tolerance = 1e-8))
+file_first <- file.path(dir_out, "check_rescaling_by_house.csv")
+rescaling_first <- if (file.exists(file_first)) read.csv(file_first) else data.frame(house = character(), municipality_type = character(), ratio_mean = numeric())
+rescaling_first <- rescaling_first[match(paste(rescaling$house, rescaling$municipality_type), paste(rescaling_first$house, rescaling_first$municipality_type)), ]
+same_house <- if (is.null(rescaling_first$definition)) rep(FALSE, nrow(rescaling)) else (rescaling_first$definition == house_definition(rescaling$house)) %in% TRUE
+if (!all(same_house)) warning("check_rescaling_by_house.csv is missing or has other definitions of ", paste(unique(rescaling$house[!same_house]), collapse = ", "),
+                              "; the factors of these houses are not checked against Paper 1's model. Run the chunk 'Standardization checks' to renew it.")
+stopifnot(isTRUE(all.equal(rescaling$Model1[same_house], rescaling_first$ratio_mean[same_house], tolerance = 1e-8)))
 stock_house <- stock_data(dataset_properties, ev_stock, spec_stock, lots_matched)
 houses <- names(standard_houses)
 ```
@@ -3635,12 +3663,15 @@ A building cost can be subtracted from EV_S before the curve is fitted, as in
 the original form in Section 5. With a flexible curve a constant cost makes no
 difference, so only its movement over time matters. The table compares costs of
 different size with no cost, and shows what happens to the independence of the
-standard house when the cost does not follow the value of the house.
+standard house when the cost does not follow the value of the house. The other
+house there is worth the same factor more in all regions, the average for the
+new standard house over the lots.
 
 ```{r House cost, eval=run_matched}
 
-house_cost <- rbind(cost_sensitivity(lots_matched, stock_house, splits_outer),
-                    cost_sensitivity(lots_matched, stock_house, splits_outer, shares = c(0.25, 0.5), curve = "loglinear_levels"))
+new_house_factor <- exp(mean(house_shift(rescaling, "new_build")[as.character(lots_matched$m)]))
+house_cost <- rbind(cost_sensitivity(lots_matched, stock_house, splits_outer, factor = new_house_factor),
+                    cost_sensitivity(lots_matched, stock_house, splits_outer, shares = c(0.25, 0.5), factor = new_house_factor, curve = "loglinear_levels"))
 house_cost
 save_table(house_cost, "house_cost")
 ```
