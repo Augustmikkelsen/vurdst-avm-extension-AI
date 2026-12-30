@@ -57,14 +57,17 @@ round_covariates <- function(data) {
 house_formula <- reformulate(c("s(coordinate_east, coordinate_north, k = 600)", "s(sales_date_numeric, k = 10)",
                                sprintf("s(%s, k = 10)", c("living_space", "year_built", "year_rebuilt", "lot_size")),
                                sprintf("s(%s, k = 6)", location_terms), "number_of_bathrooms", "roof_type", "wall_type", "heating_type"), "log(sales_price)")
+# The rebuilding year 1970 stands for "not rebuilt" (see build_types.R)
 standard <- list(House = tibble(living_space = 140, year_built = 1970, year_rebuilt = 1970, lot_size = 800, number_of_bathrooms = 1,
                                 roof_type = "Fiber cement", wall_type = "Brick", heating_type = "District heating"),
-                 `Summer house` = tibble(living_space = 80, year_built = 1980, year_rebuilt = 1980, lot_size = 1200, number_of_bathrooms = 1,
+                 `Summer house` = tibble(living_space = 80, year_built = 1980, year_rebuilt = 1970, lot_size = 1200, number_of_bathrooms = 1,
                                          roof_type = "Fiber cement", wall_type = "Wood", heating_type = "Electric heating"))
+# discrete = FALSE: a bam() model fitted with discrete covariates otherwise predicts on
+# a coarse grid (about 100 x 100 points for the map), whatever the grid of the fit
 value_at_lots <- function(of_type) {
   sales <- types %>% filter(type == of_type) %>% droplevels()
   model <- bam(house_formula, data = round_covariates(sales), discrete = 1e6, nthreads = 1, method = "fREML")
-  as.numeric(predict(model, bind_cols(lots %>% select(-lot_size), standard[[of_type]])))
+  as.numeric(predict(model, bind_cols(lots %>% select(-lot_size), standard[[of_type]]), discrete = FALSE))
 }
 values <- parallel::mclapply(names(standard), value_at_lots, mc.cores = min(2, cores))
 stopifnot(all(vapply(values, is.numeric, logical(1))))
@@ -103,7 +106,12 @@ test_rows <- function(design, f) which(lots[[switch(design, `Held-out developmen
 
 runs <- expand_grid(design = c("Held-out developments", "Held-out municipalities", "Lots within 5 km removed"), f = 1:40, k = c(0, 100)) %>%
   filter(f <= 10 | design == "Lots within 5 km removed")
-predictions <- bind_rows(parallel::mclapply(seq_len(nrow(runs)), function(i) {
+# A worker killed for lack of memory returns NULL, which bind_rows() would drop silently
+bind_complete <- function(results) {
+  stopifnot("A run failed" = all(vapply(results, is.data.frame, logical(1))))
+  bind_rows(results)
+}
+predictions <- bind_complete(parallel::mclapply(seq_len(nrow(runs)), function(i) {
   r <- runs[i, ]
   train <- lots[training_rows(r$design, r$f), ]
   test <- lots[test_rows(r$design, r$f), ]
@@ -134,7 +142,7 @@ write_table(errors %>% group_by(design, k) %>%
 # stands in for missing neighbours, its gain grows more when the near lots go.
 removals <- expand_grid(f = 1:40, radius = c(0, 1, 2, 5, 10), removal = c("Nearby lots", "Random lots"), k = c(0, 100)) %>%
   filter(radius > 0 | removal == "Nearby lots")
-distance_errors <- bind_rows(parallel::mclapply(seq_len(nrow(removals)), function(i) {
+distance_errors <- bind_complete(parallel::mclapply(seq_len(nrow(removals)), function(i) {
   r <- removals[i, ]
   test <- which(lots$fold_buffer == r$f)
   rest <- setdiff(seq_len(nrow(lots)), test)

@@ -66,8 +66,9 @@ score <- function(log_price, log_prediction) {
 # Independent fits, run side by side
 run_parallel <- function(x, f) {
   out <- parallel::mclapply(x, f, mc.cores = cores, mc.preschedule = FALSE)
-  failed <- vapply(out, inherits, logical(1), "try-error")
-  if (any(failed)) stop(out[[which(failed)[1]]])
+  # A worker killed for lack of memory returns NULL, which bind_rows() would drop silently
+  failed <- vapply(out, function(r) is.null(r) || inherits(r, "try-error"), logical(1))
+  if (any(failed)) stop("A run failed: ", format(out[failed][[1]]))
   bind_rows(out)
 }
 

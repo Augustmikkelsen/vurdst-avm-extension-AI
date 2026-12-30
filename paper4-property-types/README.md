@@ -14,32 +14,21 @@ are written to `output/paper4/` and are not tracked.
 Papers 1 and 2 value detached and semi-detached houses and their lots. Two
 property types are missing:
 
-- **Apartments** sell often, but the land under them hardly ever sells on its own.
+- **Apartments** sell often, but hardly at all in some municipalities.
 - **Summer houses** sell less often, in areas with few other sales, and for
   partly different reasons.
 
-The paper asks three questions.
+The paper asks two questions.
 
 1. **Property values.** How much should a model for one type borrow from the
    others, and does the answer depend on how many sales the type has nearby?
 2. **Lot values.** Can the relation between the price of a standard house and
    the price of a lot be carried from houses to summer houses?
-3. **Land under apartments.** How can land that is hardly ever sold on its own be
-   valued, and what data could test the result?
+
+The land under apartments is a separate question and is not part of this paper.
 
 ## 2. Why it matters
 
-- **Law.** Under [section 19 a of the property valuation act](https://danskelove.dk/ejendomsvurderingsloven/19a),
-  the land value of a flat is its standardised value less a building value. The
-  building value per square metre is that of a standardised single-family house
-  with the same standardised value per square metre. Summer flats use
-  standardised summer houses instead (subsection 6). A [note by the
-  parliament's administration](https://ft.dk/samling/20241/almdel/BOU/bilag/28/2985758.pdf)
-  (February 2025) restates the rule, and says that the same method is used for
-  the land under rental and cooperative housing. The question thus reaches well
-  beyond owner-occupied flats.
-- **Scarcity.** The ministry describes sales of undeveloped land for owner-occupied
-  flats as very limited ([Skatteøkonomisk Redegørelse 2021, ch. 5](https://svmn.dk/media/Skatteministeriet/Dokumenter/PDF'er/Regnemetoder_-_kapitler_af_Skatte%C3%B8konomisk_Redeg%C3%B8relse/sr21-kap-5.pdf), p. 183).
 - **Summer houses have a curve of their own**, based on lot sales, estate agents'
   appraisals and sales for demolition ([Den juridiske vejledning H.A.5.2.4](https://info.skat.dk/data.aspx?oid=2296678)).
   The [standard summer house](https://www.vurderingsportalen.dk/ejerbolig/vurdering/forstaa-din-vurdering/grundvaerdi-hus/grundvaerdikurven-for-huse)
@@ -96,8 +85,6 @@ to depend on the distance to the nearest sale of the same type.
 the same lot model with and without the price of a standard summer house, and a
 third version with the curve of ordinary houses.
 
-**Land under apartments.** The design for this part is not written up here yet.
-
 ## 5. Tests
 
 With the real types:
@@ -124,39 +111,25 @@ additive model and when the types are close relatives:
 | S2 | The same with boosted trees | `one_big_model.R` |
 | S3 | Lot curve estimated on ordinary lots and carried to coastal, dense and rural-zone lots | `lot_transfer.R` |
 
-Still to do:
-
-| # | Test | Needs |
-|---|---|---|
-| N1 | Land under apartments against site prices per m2 of permitted floor area, with the developer's costs modelled | D3, D4 |
-| N2 | Neighbouring flats and houses: land value per m2 on both sides of a plan boundary | D5 |
-
 ## 6. Data to obtain
 
 | # | Data | Needed variables | Where |
 |---|---|---|---|
 | D1 | More about each dwelling | Flats: **floor, lift, balcony, registered allocation key, whether the sale is of a new flat**. Summer houses: **winter insulation, plot on leased land, annexes** | The raw deliveries or the building register. The sales themselves, with size, age, materials, rooms and location, are in the Zenodo record |
 | D2 | Sales of summer house lots, sales for demolition, and appraisals by estate agents | Price, date, lot size, zone, plan limits; for appraisals the date and purpose | Lots are in `grundsalg.rds` (same record). The rest from the agency |
-| D3 | Sales of sites for apartment buildings | Price, date, buyer type, **permitted floor area**, use, share of social housing, whether roads, drainage and VAT are included | `grundsalg.rds` has some lots in plan category 1130, but mostly in mixed plans. A usable set needs manual checks and municipal tenders |
-| D4 | Building costs for apartment blocks and houses per m2, by year and region | Cost, standard, included items | Statistics Denmark's cost index gives the trend; the level needs another source |
-| D5 | Plan data as polygons with dates | Category, maximum coverage, floors, adoption date | [Plandata.dk](https://www.plandata.dk) |
-| D6 | Average prices per m2 for houses, flats and summer houses by area and quarter | Price, number of sales | Statistics Denmark and Finans Danmark. A check of R3 at area level |
-| D7 | Published land values of flats and summer houses | Standardised value, land value, year | Individual decisions and the public valuation site. For describing the rule, not for training |
-
-The number of clean sales in D3 decides whether N1 becomes a test or a case study.
+| D3 | Average prices per m2 for houses, flats and summer houses by area and quarter | Price, number of sales | Statistics Denmark and Finans Danmark. A check of R3 at area level |
+| D4 | Published land values of flats and summer houses | Standardised value, land value, year | Individual decisions and the public valuation site. For describing the rule, not for training |
 
 ## 7. Outline
 
-1. **Introduction.** Many sales of flats, few of their land; few sales of summer houses. What can one type teach another?
+1. **Introduction.** Many sales of flats; few sales of summer houses. What can one type teach another?
 2. **Setting.** Three property types in Danish law.
-3. **Related work.** Pooling and segmentation, land under condominiums, holiday homes.
+3. **Related work.** Pooling and segmentation, land values by property type, holiday homes.
 4. **Data.** Three types, their overlap on the map, and how scarce each is where.
-5. **Method.** Shared location index with penalised departures. Matched comparisons. Land under flats.
-6. **Results.** (a) What pooling adds and where it stops helping. (b) Summer house lots. (c) Land under flats: neighbours and site prices.
+5. **Method.** Shared location index with penalised departures. Matched comparisons.
+6. **Results.** (a) What pooling adds and where it stops helping. (b) Summer house lots.
 7. **Discussion.** When one model is enough, and which data an agency should collect.
 8. **Conclusion.**
-
-If site sales prove too few, part (c) becomes a paper of its own.
 
 ## 8. How to run
 

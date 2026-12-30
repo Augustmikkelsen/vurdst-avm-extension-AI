@@ -136,7 +136,9 @@ log_value <- function(model, data) {
     unseen <- !as.character(data[[v]]) %in% model$xlevels[[v]]
     if (any(unseen)) data[[v]][unseen] <- if (v %in% names(factor_references)) factor_references[[v]] else model$xlevels[[v]][1]
   }
-  as.numeric(predict(model, data))
+  # discrete = FALSE: a bam() model fitted with discrete covariates otherwise predicts on
+  # a coarse grid (about 100 x 100 points for the map), whatever the grid of the fit
+  as.numeric(predict(model, data, discrete = FALSE))
 }
 
 # Predictions of every model for the target sales in `test`
