@@ -34,8 +34,8 @@
 #
 #   - grundsalg.rds: Danish lot sales from 1 January 2014 to 1 January 2024.
 #
-# These files have been preloaded and are included in the GitHub repository and are used as inputs for
-# the subsequent analysis.
+# These files are the inputs of data-raw/02_build_dataset.Rmd. They are published
+# on Zenodo (see data/README.md) and are not in this repository.
 # =============================================================================
 
 #konstant and core are internal Vurderingsstyrelsen packages
@@ -392,6 +392,10 @@ if (antag_historik){
                          vurinfo.udsigtslaengde_soe = coalesce(vurinfo.udsigtslaengde_soe_ny, vurinfo.udsigtslaengde_soe)) %>%
                   select(-ends_with("_ny"))
 
+  # Known error: slice(1) keeps one row of the whole table instead of one row per
+  # property, so the views of lot sales are not updated. It is left as it was run,
+  # because the published dataset was made this way. Section 13.5 of
+  # paper2-land/analysis.Rmd shows how little it matters for Paper II.
   grundsalg <- grundsalg %>%
                left_join(vurderingsejendomme %>%
                select(vurderingsejendom_id_ice, delgrund.delgrund_ids, all_of(antag_historik_felter)) %>%

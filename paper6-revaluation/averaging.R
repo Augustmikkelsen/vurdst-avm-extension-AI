@@ -84,7 +84,8 @@ fit_house <- function(data) {
 
 # Log value of `homes` at the end of the window the model was fitted to
 value_at <- function(model, homes, date) {
-  as.numeric(predict(model, mutate(homes, year = date - 0.01)))
+  # discrete = FALSE: otherwise mgcv rounds the coordinates to a coarse grid
+  as.numeric(predict(model, mutate(homes, year = date - 0.01), discrete = FALSE))
 }
 
 # Median log price change by municipality, shrunk towards the median of the type
@@ -169,7 +170,8 @@ results <- parallel::mclapply(seq_len(nrow(jobs)), function(i) {
     lump_roofs() |>
     run_round(jobs$Y[i])
 }, mc.cores = workers, mc.preschedule = FALSE)
-failed <- vapply(results, inherits, logical(1), "try-error")
+# A worker that is killed, for example for lack of memory, returns NULL
+failed <- vapply(results, function(r) is.null(r) || inherits(r, "try-error"), logical(1))
 if (any(failed)) stop("Failed jobs: ", toString(which(failed)), "\n", results[[which(failed)[1]]])
 results <- bind_rows(results)
 

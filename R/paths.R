@@ -54,8 +54,8 @@ download_zenodo_files <- function(files, dest = dir_data, record_id = zenodo_rec
 #   variant = "original": model_dataset.rds, used by Papers 1-3.
 #   variant = "ny":       model_dataset_ny.rds, the experimental rebuild from
 #                         data-raw/experimental/.
-# The file is not in the repository. Build it with data-raw/02_build_dataset.Rmd
-# or copy it into data/ (see data/README.md).
+# The original file is in the repository. The experimental one is not (see
+# data/README.md).
 load_model_dataset <- function(variant = c("original", "ny")) {
   variant <- match.arg(variant)
   file <- if (variant == "original") "model_dataset.rds" else "model_dataset_ny.rds"

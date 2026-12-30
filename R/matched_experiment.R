@@ -387,7 +387,7 @@ drop_smooths <- function(formula, drop) {
 fast_property_x <- function(key, training, lots, ref, time_cap = Inf, grid_m = 500, threads = 1, drop = NULL) {
   formula <- drop_smooths(make_gam2_formula(k_spatial, k_other, ref), drop)
   fingerprint <- input_fingerprint(training, lots, paste(deparse(formula), collapse = " "), time_cap, grid_m, spec_main,
-                                   standard_houses, reference_values, T_ref,
+                                   standard_houses[[spec_main$house]], reference_values, T_ref,
                                    code = c("standard_property_value", "standardize", "predict_model"))
   cached(paste0("matched_property_", key, "__", fingerprint), {
     round_coordinates <- function(d) {

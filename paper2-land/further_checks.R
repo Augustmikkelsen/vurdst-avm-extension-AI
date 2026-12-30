@@ -369,7 +369,7 @@ if ("halves" %in% further_parts) {
     first <- dataset_property_sales_cv$id %in% ids[sample(length(ids), floor(length(ids) / 2))]
     training <- dataset_property_sales_cv[if (half == 1) first else !first, ]
     formula <- make_gam2_formula(k_spatial, k_other, reference_values)
-    fingerprint <- input_fingerprint(training, dataset_lot_sales_cv, power, paste(deparse(formula), collapse = " "), spec_main, standard_houses,
+    fingerprint <- input_fingerprint(training, dataset_lot_sales_cv, power, paste(deparse(formula), collapse = " "), spec_main, standard_houses[[spec_main$house]],
                                      code = c("standard_property_value", "standardize", "predict_model"))
     cached(sprintf("further_half_%d__%s", half, fingerprint), {
       training <- training %>% mutate(across(c(coordinate_east, coordinate_north), ~ round(.x / 500) * 500))

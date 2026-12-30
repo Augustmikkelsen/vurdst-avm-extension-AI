@@ -179,9 +179,9 @@ run_paper2_matched <- function() {
   on.exit(setwd(old_wd), add = TRUE)
   rmd <- file.path(root, "paper2-land", "analysis.Rmd")
   run_chunks(rmd, c("paths", "setup", "Load and preprocess", "Cross-validation folds"))
-  if (load_property_models()) run_chunks(rmd, "Load property model")
-  need_rescaling <- !file.exists(file.path(dir_paper2, paper2_output, "check_rescaling_by_house.csv"))
-  if (need_rescaling) run_chunks(rmd, c("Load property model", "Prediction helpers", "Standardization", "Standardization checks"))
+  # The rescaling check takes seconds and is renewed whenever the models are there,
+  # so that it always describes the current standard houses
+  if (load_property_models()) run_chunks(rmd, c("Load property model", "Prediction helpers", "Standardization", "Standardization checks"))
   run_chunks(rmd, c("Prediction helpers", "Standardization", "Standardized values", "Matched setup", "Matched outer folds", "Matched buffers", "Matched random removal", "Matched information",
                     "Matched tuning", "Matched refitting", "Matched forward", "Matched residual", "Matched ratio study",
                     "House setup", "House changes", "House centring", "House expensive", "House stock", "House cost"))

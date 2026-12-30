@@ -98,7 +98,6 @@ manifest <- list(
   rng_kind = as.list(RNGkind()),
   locale = Sys.getlocale("LC_COLLATE"),
   threads = as.list(Sys.getenv(c("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "PAPER2_MATCHED_WORKERS", "AVM_WORKERS"))),
-  other_inputs_sha256 = list(standard_house_on_lots = sha256(file.path(root, "data", "standard_house_on_lots.csv.gz"))),
   packages = as.list(vapply(packages, function(p) tryCatch(as.character(packageVersion(p)), error = function(e) NA_character_), "")),
   files = lapply(seq_along(files), function(i) list(
     path = files[i], bytes = info$size[i], modified = format(info$mtime[i], "%Y-%m-%dT%H:%M:%S"),

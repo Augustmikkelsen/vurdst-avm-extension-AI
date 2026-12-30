@@ -21,6 +21,11 @@ R/                       shared code, sourced by the notebooks
   cv.R                     cross-validation folds
   fit.R                    fit_fold(), fit_ensemble()
   noise.R                  noise estimators for Paper III
+  matched_experiment.R     Paper II: folds, lot models, paired comparisons, local weighting
+  standard_house.R         Paper II: other standard houses, values of the housing stock
+  overlap_checks.R         Paper II: repeated lot sales and later house sales
+  local_kriging.R          residual kriging in space and time
+  land_model_extended.R    extended land model (not used in Paper II)
 data-raw/                dataset construction (scripts only)
   01_extract.R             internal extraction (= load_data.R)
   02_build_dataset.Rmd     builds data/model_dataset.rds (= Datasets.Rmd)
@@ -29,14 +34,19 @@ data/                    local data, gitignored except README and lookups
 paper1-gam/              Paper I: GAMs for mass appraisal
   analysis.Rmd             Sections 1-3 of the original Analysis.Rmd
   make_figures.R           paper figures (= prepare_figures.R)
-paper2-land/             Paper II: land mass appraisal
-  analysis.Rmd             = Analysis_v2.Rmd
+paper2-land/             Paper II: land mass appraisal (see its README for what each table comes from)
+  analysis.Rmd             main notebook; Sections 11 to 13 hold the results of the paper
+  model_comparison.R       residual, hybrid and vacant-lot models on the same lots
+  further_checks.R         robustness checks for the appendix
+  land_model_extended.R    extended land model and teardown sales (not part of Paper II)
+  freeze_run.R, compare_runs.R   freeze a run, and compare the tables of two runs
 paper3-accuracy/         Paper III: accuracy of hedonic models (work in progress)
   predictions.R            out-of-fold predictions of Paper I's GAM (fast fit)
   learning_curve.py        boosted trees on the GAM's variables, by sample size
   noise.Rmd                noise in sale prices and the ceiling on accuracy
   ml/                      boosted trees and a delta model against the GAM (Python, see its README)
   analysis.Rmd             setup/data + Section 5 of the original Analysis.Rmd
+paper4-property-types/   Paper IV: apartments and summer houses (see its README)
 paper5-uncertainty/      Paper V: how sure is a valuation, and the price of caution (outline)
 paper6-revaluation/      Paper VI: fresh, indexed or averaged values (outline, first script)
 paper7-explanation/      Paper VII: a valuation an owner can check (outline)
@@ -44,11 +54,10 @@ paper8-equity/           Paper VIII: who pays the land tax (outline)
 paper9-teardowns/        Paper IX: buying a house for the land (outline)
 run.R                    headless runner (Rscript run.R <targets>)
 install_packages.R       installs the CRAN packages used
+tests/                   tests of Paper II's functions on simulated data (Rscript tests/test_paper2.R)
 output/                  gitignored; one folder per paper (saved_files, checkpoints, cache, figures)
 ```
 
-Paper IV (apartments and summer houses) is planned. Its sales are not in
-`data/model_dataset.rds`, but the unfiltered files in the Zenodo record hold them.
 The outlines state questions and designs, without results. Suggested order of
 writing: III, VI, IV, V, IX, VII, VIII.
 
@@ -97,11 +106,19 @@ Environment variables:
 - `Rscript run.R paper2-all` sets `PAPER2_RUN_MODELS`, `PAPER2_RUN_TEMPORAL` and `PAPER2_RUN_BUFFER` to `TRUE` and knits the notebook (`PAPER2_RUN_BUILDER_LOG` stays off).
 - Before a rerun that may change results, freeze the current ones with `Rscript paper2-land/freeze_run.R <label>`. It copies the tables and figures in `output/paper2/saved_files_v2/` to `output/paper2/frozen/<date>_<commit>_<label>/`, adds hard links to the cache files (no extra disk space) and writes `manifest.json` with the git commit, the SHA-256 of the data file and the property models, the package versions and a checksum of every table. The frozen files are made read-only, and `Rscript paper2-land/freeze_run.R --verify <frozen folder>` checks that none has changed since.
 - `PAPER2_OUTPUT=saved_files_v3` writes a run to `output/paper2/saved_files_v3/` (with its own empty cache) instead of `saved_files_v2/`, and `Rscript paper2-land/compare_runs.R <old folder> <new folder>` compares the tables of two runs cell by cell.
-- Every cached result of Sections 11 to 13 and the cached standardized values are stored under a fingerprint of their inputs (the data rows and columns used, the arguments and the code of the fitting functions), so a change to any of them is recomputed rather than read from an old file. Cached predictions also carry a transaction key (kind of sale, property id and sale date) that is checked against the data.
+- Every cached result of Sections 11 to 13 and the cached standardized values are stored under a fingerprint of their inputs (the data rows and columns used, the standard house, the arguments and the code of the fitting functions), so a change to any of them is recomputed rather than read from an old file. Cached predictions also carry a transaction key (kind of sale, property id and sale date) that is checked against the data.
 - `Rscript run.R paper2-matched` sets `PAPER2_RUN_MATCHED` to `TRUE` and runs the chunks without knitting. `PAPER2_MATCHED_WORKERS` (default 4) is the
   number of parallel lot-model fits, and `PAPER2_MATCHED_PROPERTY_WORKERS` (default 2) the number of parallel refits of the property model in the forward
   test, which need about 6 GB of memory each. The target reads the standardized values cached by the Paper II notebook and the table `check_rescaling_by_house.csv` from Section 3.3, and needs Paper I's fitted models only if they are missing.
   To start from scratch, delete `output/paper2/saved_files_v2/cache/matched_*.rds`.
+
+### Tests
+
+`Rscript tests/test_paper2.R` checks Paper II's functions on simulated data in
+about ten seconds: that no held-out lot, development or municipality is used for
+its own valuation, that two models are always compared on the same lots, and that
+land values from a curve with regional levels do not depend on the standard
+house. Run it after any change to `R/`.
 
 **Requirements**
 
