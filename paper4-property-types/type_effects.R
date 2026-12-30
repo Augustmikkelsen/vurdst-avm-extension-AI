@@ -42,7 +42,8 @@ round_covariates <- function(data) {
 standard <- list(House = tibble(living_space = 140, year_built = 1970, lot_size = 800, wall_type = "Brick", heating_type = "District heating", number_of_floors = 1),
                  Apartment = tibble(living_space = 80, year_built = 1970, lot_size = 0, wall_type = "Brick", heating_type = "District heating", number_of_floors = 4),
                  `Summer house` = tibble(living_space = 80, year_built = 1980, lot_size = 1200, wall_type = "Wood", heating_type = "Electric heating", number_of_floors = 1)) %>%
-  map(~ mutate(.x, year_rebuilt = pmax(1970, year_built), number_of_bathrooms = 1, sales_date_numeric = 2020, roof_type = "Fiber cement"))
+  # The rebuilding year 1970 stands for "not rebuilt" (see build_types.R), whatever the building year
+  map(~ mutate(.x, year_rebuilt = 1970, number_of_bathrooms = 1, sales_date_numeric = 2020, roof_type = "Fiber cement"))
 
 set.seed(1)
 types <- types %>% mutate(address = paste(coordinate_east, coordinate_north)) %>%
@@ -63,19 +64,21 @@ part_models <- function(p) setNames(fitted[fits$part == p], fits$type[fits$part 
 models <- part_models("both")
 halves <- list(part_models("first"), part_models("second"))
 
+# discrete = FALSE: a bam() model fitted with discrete covariates otherwise predicts on
+# a coarse grid (about 100 x 100 points for the map), whatever the grid of the fit
 # Effects of size and age within each type
 value <- function(of_type, ...) {
   at <- types %>% filter(type == of_type) %>% slice(1) %>% select(coordinate_east, coordinate_north, all_of(location_terms))
-  as.numeric(predict(models[[of_type]], bind_cols(at, mutate(standard[[of_type]], ...))))
+  as.numeric(predict(models[[of_type]], bind_cols(at, mutate(standard[[of_type]], ...)), discrete = FALSE))
 }
 elasticity <- function(t, from, to) (value(t, living_space = to) - value(t, living_space = from)) / log(to / from)
 write_table(map_dfr(names(standard), ~ tibble(type = .x, size_60_80 = elasticity(.x, 60, 80), size_80_110 = elasticity(.x, 80, 110),
                                               size_110_140 = elasticity(.x, 110, 140),
-                                              year_1970_to_2010 = value(.x, year_built = 2010, year_rebuilt = 2010) - value(.x, year_built = 1970, year_rebuilt = 1970),
+                                              year_1970_to_2010 = value(.x, year_built = 2010) - value(.x, year_built = 1970),
                                               coordinates_edf = sum(models[[.x]]$edf[grepl("coordinate_east", names(coef(models[[.x]])))]))), "effects")
 
 # Location values of two types at the same addresses
-log_value <- function(from, of_type, at) as.numeric(predict(from[[of_type]], bind_cols(at, standard[[of_type]])))
+log_value <- function(from, of_type, at) as.numeric(predict(from[[of_type]], bind_cols(at, standard[[of_type]]), discrete = FALSE))
 compare <- function(a, b) {
   near <- function(from, to) {
     q <- as.matrix(from[c("coordinate_east", "coordinate_north")])

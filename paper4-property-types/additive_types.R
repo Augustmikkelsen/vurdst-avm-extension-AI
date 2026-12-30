@@ -80,13 +80,15 @@ structure_terms <- c("living_space", "year_built", "year_rebuilt")
 factors <- c("roof_type", "wall_type", "heating_type")
 fit <- function(terms, data) bam(reformulate(terms, "log_price"), data = data, discrete = 1e6, method = "fREML")
 
+# discrete = FALSE: a bam() model fitted with discrete covariates otherwise predicts on
+# a coarse grid (about 100 x 100 points for the map), whatever the grid of the fit
 # A factor level that a small sample lacks is given the commonest level
 log_value <- function(model, data) {
   for (v in names(model$xlevels)) {
     unseen <- !as.character(data[[v]]) %in% model$xlevels[[v]]
     if (any(unseen)) data[[v]] <- replace(as.character(data[[v]]), unseen, names(which.max(table(model$model[[v]]))))
   }
-  as.numeric(predict(model, data))
+  as.numeric(predict(model, data, discrete = FALSE))
 }
 
 own_terms <- function(data, map = TRUE) {
