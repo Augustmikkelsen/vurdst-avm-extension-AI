@@ -331,10 +331,11 @@ if ("pooled" %in% further_parts) {
   # fit_gamma() would round the 100,000 house locations to a grid of 100 x 100
   # cells, several kilometres wide. This fit is exact.
   # The tolerance is that of the house-price model in R/matched_experiment.R,
-  # because mgcv's default is not reached in some folds.
+  # because mgcv's default is not reached in some folds. In one fold the
+  # iterations alternate and never reach this tolerance either, hence the limit.
   fit_pooled <- function(formula, data) {
     mgcv::bam(as.formula(formula, env = globalenv()), data = data, family = Gamma(link = "log"), method = "fREML",
-              control = mgcv::gam.control(epsilon = 1e-4))
+              control = mgcv::gam.control(epsilon = 1e-4, maxit = 40))
   }
 
   run_pooled <- function(split) {
