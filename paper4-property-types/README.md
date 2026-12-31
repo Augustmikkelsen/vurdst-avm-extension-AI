@@ -2,7 +2,7 @@
 
 **Working title:** *One valuation model for houses, apartments and summer houses? Sharing location information across property types*
 
-Status: plan and first tests. The modelling file `model_dataset.rds` holds houses
+Status: all tests below have scripts. The modelling file `model_dataset.rds` holds houses
 and house lots only, but the unfiltered files in the same
 [Zenodo record](https://zenodo.org/records/21359555) also hold apartments,
 summer houses and lots in summer house zones. `build_types.R` picks them out.
@@ -96,10 +96,15 @@ With the real types:
 | R3 | One location index? Correlation between the types' location values, with a check of how reliable they are. Effects of size and age by type | `type_effects.R` |
 | R4 | Paper 2's matched experiment for summer house lots: the same lot model with no house price, the price of a standard summer house, and that of a standard ordinary house. Then with nearby lot sales removed, against as many removed at random | `summer_lots.R` |
 | R5 | How many sales in the municipality itself does a type need? From 0 to 250 of them known, for a model of its own, the same with the other types' value as one more variable, and one big model | `local_sales.R` |
-| R6 | Additive models: location from the type's own sales, from the value of a standard house, from a common map, or from a common map with penalised departures. Then a finer map and nearby sales, against the trees | `additive_types.R` |
+| R6 | Additive models: location from the type's own sales (detailed or coarse map), from the value of a standard house, from a common map, or from a common map with penalised departures. No local sales is tested over five ways of splitting the municipalities. Then a finer map and nearby sales, against the trees | `additive_types.R` |
 | R7 | How accurate can values be? For homes sold twice, one big model against the earlier price carried forward | `repeat_sales.R` |
 | R8 | Each year's sales valued with earlier sales only, with and without local sales of the type | `forward.R` |
 | R9 | The gain by how many sales a municipality really has, and with the number of trees chosen on whole municipalities | `scarce_places.R` |
+| R10 | Paper 2's distance test for dwellings: sales of the type within 0.5 to 5 km removed, against as many removed at random | `nearby_removed.R` |
+| R11 | From the residual method to Paper 2's hybrid for summer house lots: fixed and estimated building value, linear, log-linear and smooth curves, maps of different detail, and another standard summer house | `summer_curve.R` |
+| R12 | Where do the location values of the types differ, and how do those of apartments and summer houses rise with those of houses? | `location_maps.R` |
+| R13 | One explainable model for places with and without sales: an additive model with the value of a standard house and no map, whose errors at the 40 nearest known sales are carried to the address by kriging. Tested on the same sales as R1, R2, R5 and R10 | `nearby_correction.R` |
+| R14 | Is it the level of prices in the area that sharing gets right? Errors split into a part common to the area and a part of their own, and the model of R13 against the trees on the same sales | `area_errors.R` |
 
 With groups of houses in place of a scarce type (semi-detached houses, small
 houses by the coast, small homes in cities). They show how sharing works in an
@@ -143,8 +148,13 @@ Rscript paper4-property-types/additive_types.R --target="Apartment"  # also "Sum
 Rscript paper4-property-types/forward.R --target="Apartment"         # xgboost; same targets
 Rscript paper4-property-types/scarce_places.R --target="Apartment"   # xgboost; same targets
 Rscript paper4-property-types/repeat_sales.R                        # xgboost
+Rscript paper4-property-types/nearby_removed.R --target="Apartment"  # xgboost; same targets, about 3 hours
+Rscript paper4-property-types/nearby_correction.R --target="Apartment"  # also "Summer house"
+Rscript paper4-property-types/area_errors.R --target="Apartment"         # after nearby_removed.R and nearby_correction.R
 Rscript paper4-property-types/type_effects.R
+Rscript paper4-property-types/location_maps.R                       # after type_effects.R
 Rscript paper4-property-types/summer_lots.R
+Rscript paper4-property-types/summer_curve.R
 
 # Groups of houses in place of a scarce type
 Rscript paper4-property-types/type_transfer.R --target=semi_detached

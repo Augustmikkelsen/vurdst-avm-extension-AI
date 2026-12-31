@@ -1,7 +1,7 @@
 # ------------------------------------------------------------------------------
 # Paper 4: borrowing location values in an additive model
 #
-#   Rscript paper4-property-types/additive_types.R [--target="Apartment"] [--cores=2] [--fine-only] [--quick]
+#   Rscript paper4-property-types/additive_types.R [--target="Apartment"] [--cores=2] [--splits=5] [--fine-only] [--quick]
 #
 # Run build_types.R first. The target is Apartment or Summer house. Every model
 # is additive in logs, as in Papers 1 and 2:
@@ -11,13 +11,15 @@
 #   Own, house values     the own model with the location value of houses (what a
 #                         standard house would cost there) as one more term
 #   House values only     the own model without a map but with that term
+#   Own, coarse map       the own model with a map of only 50 basis functions
+#   House values, coarse map   the same with the location value of houses added
 #   Joint, common map     houses and the target together: one location surface,
 #                         size and age effects of their own
 #   Joint, own departures the same with a second surface for how the target type
 #                         departs from the common one, shrunk towards zero
 #
 # They are compared with few or many sales of the target type known, and with none
-# in the municipality. Test sales are never at an address used for training.
+# in the municipality, over several ways of dividing the municipalities. Test sales are never at an address used for training.
 #
 # Last, with all sales known: how close does an additive model of the type alone get
 # to boosted trees with a finer map, effects that differ between kinds of
@@ -40,6 +42,7 @@ args <- commandArgs(trailingOnly = TRUE)
 option <- function(name, default) sub(paste0("--", name, "="), "", c(grep(paste0("^--", name, "="), args, value = TRUE), default)[1])
 quick <- "--quick" %in% args
 cores <- as.integer(option("cores", "2"))
+splits <- as.integer(option("splits", "5"))
 target_name <- option("target", "Apartment")
 stopifnot(target_name %in% c("Apartment", "Summer house"))
 dir_out <- paper_output_dir(file.path("paper4", if (quick) "real_quick" else "real", gsub(" ", "_", tolower(target_name))))
@@ -64,7 +67,6 @@ sales <- sales %>% mutate(row = row_number(), east = coordinate_east, north = co
 set.seed(123)
 sales <- sales %>%
   left_join(sales %>% distinct(address) %>% mutate(fold = sample(rep(seq_len(N), length.out = n()))), by = "address") %>%
-  left_join(sales %>% distinct(municipality) %>% mutate(municipality_fold = sample(rep(seq_len(N), length.out = n()))), by = "municipality") %>%
   filter(type %in% c("House", target_name)) %>%
   mutate(across(c(coordinate_east, coordinate_north), ~ grid(.x, 500)), across(all_of(location_terms), fine), lot_size = grid(lot_size, 5),
          target = as.numeric(type == target_name), type = factor(if_else(target == 1, "target", "house"), levels = c("house", "target")))
@@ -91,12 +93,12 @@ log_value <- function(model, data) {
   as.numeric(predict(model, data, discrete = FALSE))
 }
 
-own_terms <- function(data, map = TRUE) {
+own_terms <- function(data, map = TRUE, k_most = k_map) {
   small <- nrow(data) < 2000
   c(smooths(data, c("sales_date_numeric", structure_terms, size_term), if (small) 5 else 10),
     smooths(data, if (small) c("coast_distance", "train_station_distance") else location_terms, if (small) 4 else 6),
     "number_of_bathrooms", keep(factors, ~ levels_of(data, .x) > 1),
-    if (map) map_term(min(k_map, max(20, floor(nrow(data) / if (small) 6 else 20)))))
+    if (map) map_term(min(k_most, max(20, floor(nrow(data) / if (small) 6 else 20)))))
 }
 house_terms <- c(map_term(k_map), smooths(sales, c("sales_date_numeric", structure_terms), 10), "s(lot_size, k = 10)",
                  smooths(sales, location_terms, 6), "number_of_bathrooms", factors)
@@ -120,11 +122,14 @@ compare <- function(train, test) {
   joint <- bind_rows(houses, train)
   k_own <- min(300, max(20, floor(nrow(train) / 15)))
   borrowed <- "s(house_value, k = 5)"
+  coarse <- own_terms(train, k_most = 50)
   tibble(row = test$row, municipality = test$municipality, log_price = test$log_price,
          `Own model` = log_value(fit(own_terms(train), train), test),
          `Own, no map` = log_value(fit(own_terms(train, map = FALSE), train), test),
          `Own, house values` = log_value(fit(c(own_terms(train), borrowed), train), test),
          `House values only` = log_value(fit(c(own_terms(train, map = FALSE), borrowed), train), test),
+         `Own, coarse map` = log_value(fit(coarse, train), test),
+         `House values, coarse map` = log_value(fit(c(coarse, borrowed), train), test),
          `Joint, common map` = log_value(fit(joint_terms, joint), test),
          `Joint, own departures` = log_value(fit(c(joint_terms, map_term(k_own, ", bs = \"ts\", by = target")), joint), test)) %>%
     pivot_longer(-c(row, municipality, log_price), names_to = "model", values_to = "log_prediction")
@@ -164,18 +169,28 @@ if (!"--fine-only" %in% args) {
   all_target <- all_target %>% left_join(values, by = "address")
   sizes <- if (quick) 1000 else c(200, 1000, 5000, 20000)
   sizes <- c(sizes[sizes < 0.9 * nrow(train)], nrow(train))
-  jobs <- c(map(sizes, ~ list(known = .x)), map(seq_len(if (quick) 1 else N), ~ list(fold = .x)))
+  # Which municipalities are held out together matters, so the split is repeated
+  municipalities <- unique(as.character(all_target$municipality))
+  folds_of <- function(split) {
+    set.seed(200 + split)
+    setNames(sample(rep(seq_len(N), length.out = length(municipalities))), municipalities)[as.character(all_target$municipality)]
+  }
+  municipality_folds <- map(seq_len(if (quick) 1 else splits), folds_of)
+  jobs <- c(map(sizes, ~ list(known = .x)), if (quick) list(list(split = 1, fold = 1)) else
+    unlist(map(seq_len(splits), function(s) map(seq_len(N), ~ list(split = s, fold = .x))), recursive = FALSE))
   predictions <- run_parallel(rev(jobs), function(job) {
     if (is.null(job$known)) {
-      log_step("Municipality fold ", job$fold)
-      return(compare(filter(all_target, municipality_fold != job$fold), filter(all_target, municipality_fold == job$fold)) %>% mutate(known = 0))
+      log_step("Split ", job$split, ", municipality fold ", job$fold)
+      here <- municipality_folds[[job$split]] == job$fold
+      return(compare(all_target[!here, ], all_target[here, ]) %>% mutate(known = 0, split = job$split))
     }
     log_step("Target sales known: ", job$known)
     set.seed(1001)
-    compare(slice_sample(train, n = job$known), test) %>% mutate(known = job$known)
+    compare(slice_sample(train, n = job$known), test) %>% mutate(known = job$known, split = 1)
   })
   # known = 0 marks the test with none in the municipality
   write_table(predictions %>% group_by(known, model) %>% reframe(score(log_price, log_prediction)), "additive")
+  write_table(predictions %>% filter(known == 0) %>% group_by(split, model) %>% reframe(score(log_price, log_prediction)), "additive_by_split")
   write_table(predictions %>% group_by(known) %>% group_modify(~ gains(.x)) %>% ungroup(), "additive_gain")
 }
 
