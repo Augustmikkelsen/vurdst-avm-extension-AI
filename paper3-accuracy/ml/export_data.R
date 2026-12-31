@@ -39,9 +39,14 @@ square <- with(dataset_property_sales_cv,
                paste(coordinate_east %/% 5000, coordinate_north %/% 5000))
 squares <- unique(square)
 fold_of_square <- setNames(sample(rep_len(1:N, length(squares))), squares)
+# Two halves of the houses for the test of stability. Houses with a sale in fold 4 are kept for the test (3).
+houses <- unique(dataset_property_sales_cv$id)
+half <- sample(rep_len(1:2, length(houses)))
+half[houses %in% dataset_property_sales_cv$id[dataset_property_sales_cv$validation_set == 4]] <- 3
 data.table::fwrite(data.frame(row = seq_along(square),
                               fold_paper1 = dataset_property_sales_cv$validation_set,
-                              fold_block5km = fold_of_square[square]),
+                              fold_block5km = fold_of_square[square],
+                              fold_stability = half[match(dataset_property_sales_cv$id, houses)]),
                    file.path(dir_ml, "folds.csv"))
 
 # The lot folds of Paper 2, Section 11 (same functions, order of types and seed)

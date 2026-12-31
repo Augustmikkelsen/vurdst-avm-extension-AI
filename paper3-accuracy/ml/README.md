@@ -17,7 +17,8 @@ authority. Results are not kept in the repository.
 - **Delta model.** Boosted trees that start from the GAM's prediction and learn
   only what it misses. The correction can be capped, for example at 10%.
 - **Explainable model.** Trees with at most two variables each, chosen by hand.
-  Every value splits exactly into curves and two-way tables.
+  Every value splits exactly into curves and two-way tables. `choose_terms.py`
+  lets the terms be chosen automatically instead, from the training folds alone.
 - **Extended GAM.** Paper 1's GAM with curves for the surrounding housing stock and
   open data, and effects that differ between municipalities
   (`gam_folds.R <scheme> <fold> 1 extended`).
@@ -80,6 +81,21 @@ python paper3-accuracy/ml/run_experiments.py hard fwd2023 extended
 
 `explainable.py block5km` and `explainable.py fwd2023` run the same tests. They need
 no GAM fits.
+
+Three further calculations stand alone:
+
+```bash
+python paper3-accuracy/ml/choose_terms.py         # automatic choice of terms
+python paper3-accuracy/ml/learning_curve.py       # accuracy by number of sales
+for f in 23 13; do                                # values from two halves of the houses
+  Rscript paper3-accuracy/ml/gam_folds.R stability $f
+  Rscript paper3-accuracy/ml/gam_folds.R stability $f 1 extended
+done
+python paper3-accuracy/ml/stability.py
+```
+
+On four cores the first takes about ten minutes and the second about an hour. Run one job at a time, since
+the boosted trees become very slow when they have to share the cores.
 
 A GAM fit takes 10 to 20 minutes and up to 3 GB on one core. A boosted model
 takes a few minutes on four cores. Output goes to `output/paper3/ml/`, which is
