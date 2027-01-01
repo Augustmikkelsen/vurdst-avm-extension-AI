@@ -33,18 +33,3 @@ components <- function(d) {
 result <- bind_rows(trees, two_step) %>% mutate(area = area[row]) %>% group_by(model, radius, removal) %>% group_modify(~ components(.x)) %>% ungroup()
 write_table(result, "area_errors")
 print(result %>% filter(radius %in% c(0, 5)), n = 50)
-
-# The two-step model against one boosted model for all types on the same sales
-if (with_trees) {
-  paired <- bind_rows(trees %>% filter(model == "Trees: One big model"), two_step %>% filter(model == "Additive: House price, Correction")) %>%
-    mutate(hit = abs(exp(error) - 1) <= 0.2, area = area[row], model = ifelse(grepl("Trees", model), "trees", "two_step")) %>%
-    select(radius, removal, row, area, model, hit) %>% pivot_wider(names_from = model, values_from = hit) %>% filter(!is.na(trees), !is.na(two_step))
-  versus <- paired %>% group_by(radius, removal) %>% group_modify(function(d, k) {
-    a <- d %>% group_by(area) %>% summarise(n = n(), s = sum(two_step - trees))
-    set.seed(42)
-    draws <- replicate(2000, { i <- sample(nrow(a), replace = TRUE); 100 * sum(a$s[i]) / sum(a$n[i]) })
-    tibble(tested = nrow(d), two_step = 100 * mean(d$two_step), trees = 100 * mean(d$trees), difference = two_step - trees, low = quantile(draws, 0.025), high = quantile(draws, 0.975))
-  }) %>% ungroup()
-  write_table(versus, "two_step_versus_trees")
-  print(versus)
-}

@@ -104,7 +104,8 @@ With the real types:
 | R11 | From the residual method to Paper 2's hybrid for summer house lots: fixed and estimated building value, linear, log-linear and smooth curves, maps of different detail, and another standard summer house | `summer_curve.R` |
 | R12 | Where do the location values of the types differ, and how do those of apartments and summer houses rise with those of houses? | `location_maps.R` |
 | R13 | One explainable model for places with and without sales: an additive model with the value of a standard house and no map, whose errors at the 40 nearest known sales are carried to the address by kriging. Tested on the same sales as R1, R2, R5 and R10 | `nearby_correction.R` |
-| R14 | Is it the level of prices in the area that sharing gets right? Errors split into a part common to the area and a part of their own, and the model of R13 against the trees on the same sales | `area_errors.R` |
+| R14 | Is it the level of prices in the area that sharing gets right? Errors split into a part common to the area and a part of their own | `area_errors.R` |
+| R15 | The model of R13 against one boosted model for all types on the same sales, with intervals | `two_step_versus_trees.R` |
 
 With groups of houses in place of a scarce type (semi-detached houses, small
 houses by the coast, small homes in cities). They show how sharing works in an
@@ -148,9 +149,10 @@ Rscript paper4-property-types/additive_types.R --target="Apartment"  # also "Sum
 Rscript paper4-property-types/forward.R --target="Apartment"         # xgboost; same targets
 Rscript paper4-property-types/scarce_places.R --target="Apartment"   # xgboost; same targets
 Rscript paper4-property-types/repeat_sales.R                        # xgboost
-Rscript paper4-property-types/nearby_removed.R --target="Apartment"  # xgboost; same targets, about 3 hours
+Rscript paper4-property-types/nearby_removed.R --target="Apartment"  # xgboost; same targets, 1 to 3 hours. --resume goes on after a stop
 Rscript paper4-property-types/nearby_correction.R --target="Apartment"  # also "Summer house"
 Rscript paper4-property-types/area_errors.R --target="Apartment"         # after nearby_removed.R and nearby_correction.R
+Rscript paper4-property-types/two_step_versus_trees.R --target="Apartment"  # after the three above and local_sales.R
 Rscript paper4-property-types/type_effects.R
 Rscript paper4-property-types/location_maps.R                       # after type_effects.R
 Rscript paper4-property-types/summer_lots.R

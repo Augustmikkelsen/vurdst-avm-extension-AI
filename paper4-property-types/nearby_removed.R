@@ -30,7 +30,13 @@ places$area <- suppressWarnings(kmeans(places[c("coordinate_east", "coordinate_n
 area_set <- sample(rep(seq_len(10), length.out = 200))
 places <- places %>% group_by(area) %>% slice_sample(n = 25) %>% ungroup() %>% mutate(set = area_set[area])
 
-predictions <- map_dfr(seq_len(sets), function(s) {
+# Each set is saved when it is done. A run that is stopped goes on from there with
+# --resume, which must only be used if neither the data nor the models have changed.
+# A second run with --resume --reverse takes the sets from the other end.
+dir_sets <- file.path(dir_out, "nearby_removed_sets")
+dir.create(dir_sets, showWarnings = FALSE)
+if (!"--resume" %in% args) unlink(list.files(dir_sets, full.names = TRUE))
+one_set <- function(s) {
   tested <- places %>% filter(set == s)
   test <- target_rows[sales$address[target_rows] %in% tested$address]
   rest <- setdiff(target_rows, test)
@@ -47,6 +53,14 @@ predictions <- map_dfr(seq_len(sets), function(s) {
            `Own, other values` = fit_trees(train, X_with_value)(test), `One big model` = fit_trees(c(others, train))(test)) %>%
       pivot_longer(c(`Own model`, `Own, other values`, `One big model`), names_to = "model", values_to = "log_prediction")
   })
+}
+predictions <- map_dfr(if ("--reverse" %in% args) rev(seq_len(sets)) else seq_len(sets), function(s) {
+  file <- file.path(dir_sets, sprintf("set_%02d.rds", s))
+  if (!file.exists(file)) {
+    saveRDS(one_set(s), paste0(file, ".part"))
+    file.rename(paste0(file, ".part"), file)
+  }
+  readRDS(file)
 })
 saveRDS(predictions, file.path(dir_out, "nearby_removed.rds"))
 write_table(predictions %>% group_by(radius, removal, model) %>% mutate(left = mean(left)) %>% group_by(left, .add = TRUE) %>%
