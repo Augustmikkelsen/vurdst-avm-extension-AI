@@ -144,7 +144,7 @@ Paths use `here::here()`, so the notebooks also knit interactively from RStudio:
 4. **Paper III.** `Rscript paper3-accuracy/predictions.R` fits Paper I's GAM on
    its four folds (about 20 minutes and 3 GB per fold). Run
    `python paper3-accuracy/learning_curve.py` (optional, about 8 minutes). Then knit
-   `paper3-accuracy/noise.Rmd`, which takes one to two hours with the default of 200
+   `paper3-accuracy/noise.Rmd`, which takes about three hours with the default of 200
    bootstrap draws and needs about 12 GB. `PAPER3_BOOTSTRAP` sets the number of
    draws; with 4 it takes about 20 minutes. Outputs
    go to `output/paper3/`. `paper3-accuracy/analysis.Rmd` is the original sketch;
