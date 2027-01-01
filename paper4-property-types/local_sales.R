@@ -48,6 +48,7 @@ predictions <- map_dfr(if (quick) 1 else 1:2, function(split) {
     })
   })
 })
+saveRDS(predictions, file.path(dir_out, "local_sales.rds"))
 write_table(predictions %>% group_by(local, model) %>% reframe(score(log_price, log_prediction)), "local_sales")
 write_table(predictions %>% group_by(split, local, model) %>% reframe(score(log_price, log_prediction)), "local_sales_by_split")
 write_table(bind_rows(
