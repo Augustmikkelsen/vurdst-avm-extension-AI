@@ -126,10 +126,14 @@ data.frame(threshold = c(0.1, 0.2, 0.3, 0.4, 0.6)) %>%
   two changes in opposite directions, improvements do not.
 
 ```{r noise estimates}
-local_trend <- fitted(bam(pmax(pmin(error, 0.6), -0.6) ~
-                            te(coordinate_east, coordinate_north, sales_date_numeric,
-                               d = c(2, 1), k = c(120, 8), bs = c("tp", "cr")),
-                          data = sales, discrete = TRUE))
+# Coordinates are rounded to 500 m and discrete is large, because the default grid of
+# bam() has only 100 x 100 cells for the whole country
+local <- transmute(sales, error = pmax(pmin(error, 0.6), -0.6), sales_date_numeric,
+                   east = round(coordinate_east / 500) * 500, north = round(coordinate_north / 500) * 500)
+local_trend <- bam(error ~ te(east, north, sales_date_numeric, d = c(2, 1), k = c(120, 8), bs = c("tp", "cr")),
+                   data = local, discrete = 1e6)
+local_trend <- as.vector(predict(local_trend, local, discrete = FALSE, block.size = 5000))
+rm(local)
 
 estimates <- function(p) {
   t <- middle_sale_pairs(p)
@@ -510,7 +514,7 @@ in the municipality, moved with the GAM's time effect. The perfect scores come f
 the pairs and are reweighted to all sales by predicted value and municipality type.
 
 ```{r completeness}
-sales$time_effect <- as.vector(predict(gam(log_price ~ municipality + s(sales_date_numeric, by = municipality_type),
+sales$time_effect <- as.vector(predict(bam(log_price ~ municipality + s(sales_date_numeric, by = municipality_type),
                                            data = sales[, c("log_price", "municipality", "municipality_type", "sales_date_numeric")])))
 breaks <- quantile(pairs$value, 0:5 / 5)
 breaks[c(1, 6)] <- c(-Inf, Inf)
@@ -738,6 +742,184 @@ hard <- bind_rows(lapply(files, function(f) {
   }))
 }))
 if (nrow(hard) > 0) save_table(hard, "hard_tests")
+```
+
+# 13. How precise is the ceiling?
+
+Whole houses are resampled and the noise distribution is fitted again in every cell.
+This is the slowest part of the notebook. `AVM_WORKERS` sets the number of cores.
+
+```{r ceiling intervals}
+ceiling_draw <- function(p) {
+  p <- split(p, p$cell)[names(cells)]
+  both <- function(which) average(sapply(names(cells), function(k) {
+    x <- if (which == "lower_side") mirror_lower_side(p[[k]]) else p[[k]]
+    perfect_accuracy(fit_noise_mixture(x$d, x$gap, fits[[k]][[which]]$par))
+  }))
+  c(all_pairs = both("all_pairs"), lower_side = both("lower_side"))
+}
+in_cells <- bind_rows(cells, .id = "cell")
+invisible(gc())
+cores <- as.integer(Sys.getenv("AVM_WORKERS", "1"))     # each core needs a copy of the data in memory
+ci <- cluster_bootstrap(in_cells, in_cells$id, ceiling_draw, B, cores = cores)
+save_table(data.frame(measure = rownames(ci), ci), "ceiling_intervals")
+```
+
+# 14. Is the noise larger where few houses sell?
+
+Sales are grouped by the distance to the 200th nearest sale in the data. The PM20 of
+the models is for all sales in the group.
+
+```{r thin markets}
+xy <- as.matrix(sales[, c("coordinate_east", "coordinate_north")])
+sales$km <- FNN::get.knn(xy, k = 200)$nn.dist[, 200] / 1000
+km_breaks <- quantile(sales$km, 0:5 / 5)
+km_breaks[c(1, 6)] <- c(-Inf, Inf)
+sales$thinness <- cut(sales$km, km_breaks, labels = FALSE)
+thin <- function(p) {
+  lower <- mirror_lower_side(p)
+  c(estimates(p), all_pairs_PM20 = perfect_accuracy(fit_noise_mixture(p$d, p$gap))[["PM20"]],
+    lower_side_PM20 = perfect_accuracy(fit_noise_mixture(lower$d, lower$gap))[["PM20"]])
+}
+bind_rows(lapply(split(pairs, sales$thinness[pairs$row1]), function(p) {
+  ci <- cluster_bootstrap(p, p$id, thin, B, cores = cores)
+  data.frame(pairs = nrow(p), km = median(sales$km[p$row1]), value = exp(mean(p$value)), estimate_of = rownames(ci), ci)
+}), .id = "fifth") %>%
+  save_table("noise_by_thinness")
+bind_rows(lapply(names(models), function(m) {
+  data.frame(model = m, t(tapply(abs(exp(models[[m]] - sales$log_price) - 1) <= 0.2, sales$thinness, mean)), check.names = FALSE)
+})) %>% save_table("models_by_thinness")
+```
+
+# 15. The sale, the house and the neighbourhood
+
+For two sales of one house, the covariance of a model's errors holds no noise, as long
+as the noise in the two sales is unrelated. It is the part of the error that lasts.
+What is left is specific to the sale: noise, changes that no register shows, and
+errors in how prices develop between the sales. The share that different houses within
+30 m have in common splits the lasting part into neighbourhood and house. Only pairs
+in the same fold are used, so that neither sale was in the training data.
+
+```{r error parts}
+fold <- sales$validation_set
+same_fold <- pairs[fold[pairs$row1] == fold[pairs$row2], ]
+close_by <- neighbours[neighbours$distance <= 30 & fold[neighbours$row1] == fold[neighbours$row2], ]
+error_parts <- function(e, house = same_fold, near = close_by) {
+  e <- e - mean(e)
+  a <- e[house$row1] - mean(e[house$row1])
+  b <- e[house$row2] - mean(e[house$row2])
+  mse <- (mean(a^2) + mean(b^2)) / 2
+  lasting <- mean(a * b)
+  shared <- mean(e[near$row1] * e[near$row2]) / mean(c(e[near$row1], e[near$row2])^2)
+  c(mse = mse, sale = mse - lasting, lasting = lasting, neighbourhood = shared * mse, house = lasting - shared * mse)
+}
+complete <- names(models)[!vapply(models, anyNA, NA)]
+bind_rows(lapply(complete, function(m) {
+  e <- sales$log_price - models[[m]]
+  set.seed(1)
+  draws <- replicate(B, error_parts(e, same_fold[sample.int(nrow(same_fold), replace = TRUE), ],
+                                    close_by[sample.int(nrow(close_by), replace = TRUE), ]))
+  data.frame(model = m, part = rownames(draws), estimate = error_parts(e),
+             low = apply(draws, 1, quantile, 0.025), high = apply(draws, 1, quantile, 0.975))
+})) %>% save_table("error_parts")
+```
+
+# 16. A perfect valuation in a ratio study
+
+The usual measures of assessments, for prices that equal the true value times noise
+drawn from the estimated distributions. The best model's predictions stand in for the
+true values. For each model, `no_bias` removes any systematic error by predicted value:
+errors are centred and reshuffled among sales with similar predictions. If the
+measures stay the same, they reflect inaccuracy and not bias. The vertical equity
+indicator (VEI) is the median ratio of the dearest tenth minus that of the cheapest,
+in per cent of the overall median, sorted by the average of price and adjusted value.
+
+```{r ratio study}
+ratio_measures <- function(log_value, log_price) {
+  value <- exp(log_value)
+  price <- exp(log_price)
+  ratio <- value / price
+  middle <- median(ratio)
+  proxy <- (price + value / middle) / 2
+  tenth <- cut(rank(proxy, ties.method = "first"), 10, labels = FALSE)
+  c(COD = 100 * mean(abs(ratio - middle)) / middle, PRD = mean(ratio) / (sum(value) / sum(price)),
+    PRB = coef(lm(I(ratio / middle - 1) ~ log2(proxy)))[[2]],
+    VEI = 100 * (median(ratio[tenth == 10]) - median(ratio[tenth == 1])) / middle)
+}
+# The widest part of the distribution rests on few sales. Prices more than three times
+# too high or low are drawn again: they are as good as absent among the sales, but would
+# dominate the PRD.
+draw_from <- function(m, n) {
+  spread <- m$sd[sample.int(3, n, replace = TRUE, prob = m$prob)]
+  noise <- rnorm(n) * spread
+  while (any(far <- abs(noise) > log(3))) noise[far] <- rnorm(sum(far)) * spread[far]
+  noise
+}
+# cells without an estimate borrow the nearest one of the same type of municipality
+sale_cell <- cell(sales$gam, sales$municipality_type)
+borrowed <- vapply(unique(sale_cell), function(k) {
+  same_type <- names(cells)[sub(" [0-9]$", "", names(cells)) == sub(" [0-9]$", "", k)]
+  same_type[which.min(abs(as.integer(sub(".* ", "", same_type)) - as.integer(sub(".* ", "", k))))]
+}, "")
+sale_cell <- borrowed[sale_cell]
+perfect_ratios <- function(which, value) {
+  noise <- numeric(nrow(sales))
+  for (k in unique(sale_cell)) noise[sale_cell == k] <- draw_from(fits[[k]][[which]], sum(sale_cell == k))
+  ratio_measures(value, value + noise)
+}
+no_bias <- function(value, error) {
+  group <- cut(rank(value, ties.method = "first"), 100, labels = FALSE)
+  ave(error, group, FUN = function(e) { e <- e - median(e); e[sample.int(length(e))] })
+}
+set.seed(1)
+stand_in <- if ("best_blend" %in% complete) models[["best_blend"]] else sales$gam
+ratio_study <- rbind(perfect_all_pairs = rowMeans(replicate(5, perfect_ratios("all_pairs", stand_in))),
+                     perfect_lower_side = rowMeans(replicate(5, perfect_ratios("lower_side", stand_in))))
+for (m in complete) {
+  value <- models[[m]]
+  new <- rbind(ratio_measures(value, sales$log_price),
+               ratio_measures(value, value + no_bias(value, sales$log_price - value)))
+  rownames(new) <- paste0(m, c("", " no_bias"))
+  ratio_study <- rbind(ratio_study, new)
+}
+save_table(data.frame(model = rownames(ratio_study), ratio_study), "ratio_study")
+```
+
+# 17. Intervals for the models
+
+Whole 5 x 5 km squares are resampled, since errors close to each other are alike.
+
+```{r model intervals}
+square <- as.integer(factor(paste(sales$coordinate_east %/% 5000, sales$coordinate_north %/% 5000)))
+square_draws <- function(rows, times = 1000) {
+  set.seed(1)
+  used <- unique(square[rows])
+  rmultinom(times, length(used), rep(1, length(used)))
+}
+model_intervals <- function(predictions, rows) {
+  draws <- square_draws(rows)
+  group <- match(square[rows], unique(square[rows]))
+  n <- as.vector(crossprod(draws, tabulate(group)))
+  drawn <- function(x) as.vector(crossprod(draws, rowsum(x, group)[, 1])) / n
+  hit <- lapply(predictions, function(v) as.numeric(abs(exp(v[rows] - sales$log_price[rows]) - 1) <= 0.2))
+  share <- lapply(hit, drawn)
+  ci <- function(x) unname(quantile(x, c(0.025, 0.975)))
+  bind_rows(lapply(names(predictions), function(m) {
+    data.frame(model = m, PM20 = mean(hit[[m]]), low = ci(share[[m]])[1], high = ci(share[[m]])[2],
+               gain = mean(hit[[m]]) - mean(hit[[1]]), gain_low = ci(share[[m]] - share[[1]])[1],
+               gain_high = ci(share[[m]] - share[[1]])[2])
+  }))
+}
+intervals <- list(paper1 = model_intervals(models[c("GAM", setdiff(complete, "GAM"))], seq_len(nrow(sales))))
+for (f in files) {
+  x <- read.csv(f)
+  x <- x[sapply(x, is.double) | names(x) == "row"]
+  if (!"gam" %in% names(x)) next
+  predictions <- lapply(x[c("gam", setdiff(names(x), c("row", "gam")))], function(v) replace(rep(NA_real_, nrow(sales)), x$row, v))
+  predictions <- predictions[!vapply(predictions, function(v) anyNA(v[x$row]), NA)]
+  intervals[[sub("\\.csv(\\.gz)?$", "", basename(f))]] <- model_intervals(predictions, x$row)
+}
+save_table(bind_rows(intervals, .id = "test"), "model_intervals")
 ```
 
 ```{r session}

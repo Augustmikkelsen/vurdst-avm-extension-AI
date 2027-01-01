@@ -202,10 +202,14 @@ error_measures <- function(e, w = rep(1, length(e))) {
 }
 
 # Percentile interval from resampling whole houses (or other clusters)
-cluster_bootstrap <- function(data, cluster, statistic, B = 200, seed = 1) {
+# `cores` above 1 needs Linux or macOS and gives the same result
+cluster_bootstrap <- function(data, cluster, statistic, B = 200, seed = 1, cores = 1) {
   set.seed(seed)
   groups <- split(seq_len(nrow(data)), cluster)
-  draws <- replicate(B, statistic(data[unlist(groups[sample.int(length(groups), replace = TRUE)], use.names = FALSE), , drop = FALSE]))
-  draws <- if (is.matrix(draws)) draws else matrix(draws, nrow = 1)
+  samples <- replicate(B, sample.int(length(groups), replace = TRUE), simplify = FALSE)
+  draws <- parallel::mclapply(samples, function(s) {
+    statistic(data[unlist(groups[s], use.names = FALSE), , drop = FALSE])
+  }, mc.cores = cores)
+  draws <- do.call(cbind, draws)
   cbind(estimate = statistic(data), low = apply(draws, 1, quantile, 0.025), high = apply(draws, 1, quantile, 0.975))
 }
