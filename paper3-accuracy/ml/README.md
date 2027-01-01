@@ -85,7 +85,7 @@ no GAM fits.
 Three further calculations stand alone:
 
 ```bash
-python paper3-accuracy/ml/choose_terms.py         # automatic choice of terms
+python paper3-accuracy/ml/choose_terms.py paper1  # automatic choice of terms, also block5km and fwd2023
 python paper3-accuracy/ml/learning_curve.py       # accuracy by number of sales
 for f in 23 13; do                                # values from two halves of the houses
   Rscript paper3-accuracy/ml/gam_folds.R stability $f

@@ -117,9 +117,10 @@ def delta(data, y, sets, scheme="paper1", prefix=""):
         for name, (columns, e, rounds, params) in models.items():
             out[name] = corrected(data, columns, e, base, y, train, test, rounds, params)
         if scheme != "paper1":
-            for name in ("gam_variables", "open_data"):
-                share, rounds = INFORMATION[name]
-                x = data[sets[name]]
+            stock = set(sets["stock"]) - set(sets["registers"])
+            columns = sets | dict(open_data_without_stock=[c for c in sets["open_data"] if c not in stock])
+            for name, (share, rounds) in (INFORMATION | dict(open_data_without_stock=(0.25, 2700))).items():
+                x = data[columns[name]]
                 model = boost(x.iloc[train], y[train], rounds, BOOST | dict(feature_fraction=share))
                 out[f"boosted_{name}"] = model.predict(x.iloc[test])
         out["own"] = extra.loc[test, "own_n"] > 0

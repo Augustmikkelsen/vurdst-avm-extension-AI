@@ -1,6 +1,8 @@
 """The explainable model with its variables and pairs chosen automatically.
 
-    python choose_terms.py [rounds]
+    python choose_terms.py [scheme] [rounds]        default: paper1 12000
+
+The schemes are those of explainable.py: paper1, block5km or fwdYYYY.
 
 The terms of explainable.py were chosen by hand after looking at results for the first
 fold. Here they are chosen again for every test fold from its training folds alone, so
@@ -12,7 +14,7 @@ the accuracy is not helped by the choice. The size is the same: 38 variables, 10
 2. Trees on the chosen variables alone rank the pairs.
 3. The model is fitted with these pairs, like explainable.py.
 
-Writes chosen_terms.json and predictions/chosen_terms.csv.gz.
+Writes chosen_terms_<scheme>.json and predictions/chosen_terms_<scheme>.csv.gz.
 """
 import json
 import sys
@@ -20,9 +22,9 @@ import sys
 import numpy as np
 import pandas as pd
 
-from explainable import TWO_LEVELS
+from explainable import TWO_LEVELS, splits
 from models import BOOST, boost, measures
-from run_experiments import FOLDS, load
+from run_experiments import load
 from settings import DIR
 
 N_VARIABLES, N_PAIRS, CANDIDATES = 38, 109, 120
@@ -59,12 +61,11 @@ def choose(data, columns, y, train):
     return chosen, [list(p) for p in pairs]
 
 
-def main(rounds):
+def main(scheme, rounds):
     data, y, sets = load()
-    fold, prediction, terms = data["fold"].to_numpy(), np.full(len(data), np.nan), {}
-    for i in FOLDS:
-        train = np.random.default_rng(i).permutation(np.flatnonzero(fold != i))
-        test = np.flatnonzero(fold == i)
+    prediction, terms = np.full(len(data), np.nan), {}
+    for i, (train, test) in enumerate(splits(scheme, data), 1):
+        train = np.random.default_rng(i).permutation(train)
         variables, pairs = choose(data, sets["open_data"], y, train)
         params = TWO_LEVELS | dict(interaction_constraints=[[variables.index(v) for v in p] for p in pairs]
                                    + [[k] for k in range(len(variables))])
@@ -75,11 +76,11 @@ def main(rounds):
         prediction[test] = start.predict(held) + model.predict(held)
         terms[i] = dict(variables=variables, pairs=pairs)
         print(i, measures(prediction[test] - y[test]), flush=True)
-    (DIR / "chosen_terms.json").write_text(json.dumps(terms, indent=1))
+    (DIR / f"chosen_terms_{scheme}.json").write_text(json.dumps(terms, indent=1))
     (DIR / "predictions").mkdir(exist_ok=True)
-    pd.DataFrame({"row": np.arange(1, len(data) + 1), "chosen_terms": prediction}).to_csv(
-        DIR / "predictions" / "chosen_terms.csv.gz", index=False)
+    out = pd.DataFrame({"row": np.arange(1, len(data) + 1), "chosen_terms": prediction}).dropna()
+    out.to_csv(DIR / "predictions" / f"chosen_terms_{scheme}.csv.gz", index=False)
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]) if len(sys.argv) > 1 else 12000)
+    main(sys.argv[1] if len(sys.argv) > 1 else "paper1", int(sys.argv[2]) if len(sys.argv) > 2 else 12000)
